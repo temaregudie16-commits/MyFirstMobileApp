@@ -22,6 +22,12 @@ import { router, useFocusEffect } from "expo-router";
 import AppBottomTabs from "../components/app-bottom-tabs";
 import { useTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
+import {
+  sendInstantNotification,
+  scheduleDailyAttendanceReminder,
+  cancelDailyAttendanceReminder,
+  isDailyReminderScheduled,
+} from "../services/notification-service";
 
 const STUDENTS_KEY = "@my_first_mobile_app_students";
 const NOTIFICATIONS_KEY = "@my_first_mobile_app_notifications";
@@ -37,6 +43,10 @@ export default function SettingsScreen() {
   const { changePassword, userEmail } = useAuth();
 
   const [notifications, setNotifications] = useState(true);
+  const [reminderHour, setReminderHour] = useState("08");
+  const [reminderMinute, setReminderMinute] = useState("00");
+  const [reminderScheduled, setReminderScheduled] = useState(false);
+  const [schedulingReminder, setSchedulingReminder] = useState(false);
   const [studentCount, setStudentCount] = useState(0);
   const [loading, setLoading] = useState(true);
 
@@ -78,7 +88,18 @@ export default function SettingsScreen() {
       } else {
         setStudentCount(0);
       }
-    } catch (error) {
+
+      const savedHour = await AsyncStorage.getItem(
+        "@my_first_mobile_app_reminder_hour"
+      );
+      const savedMinute = await AsyncStorage.getItem(
+        "@my_first_mobile_app_reminder_minute"
+      );
+
+      if (savedHour !== null) setReminderHour(savedHour);
+      if (savedMinute !== null) setReminderMinute(savedMinute);
+
+      setReminderScheduled(await isDailyReminderScheduled());    } catch (error) {
       console.error("Settings loading error:", error);
       Alert.alert("Error", "Could not load application settings.");
     } finally {
@@ -115,6 +136,114 @@ export default function SettingsScreen() {
     } finally {
       setUpdatingNotifications(false);
     }
+  };
+
+  // Save daily attendance reminder
+  const saveDailyReminder = async () => {
+    if (!notifications) {
+      Alert.alert(
+        "Notifications Disabled",
+        "Please enable Notifications first."
+      );
+      return;
+    }
+
+    const hour = Number(reminderHour);
+    const minute = Number(reminderMinute);
+
+    if (
+      !/^\d{1,2}$/.test(reminderHour) ||
+      !/^\d{1,2}$/.test(reminderMinute) ||
+      hour < 0 ||
+      hour > 23 ||
+      minute < 0 ||
+      minute > 59
+    ) {
+      Alert.alert(
+        "Invalid Time",
+        "Enter a valid time. Hour: 00-23, Minute: 00-59."
+      );
+      return;
+    }
+
+    try {
+      setSchedulingReminder(true);
+
+      const success = await scheduleDailyAttendanceReminder(
+        hour,
+        minute
+      );
+
+      if (!success) {
+        Alert.alert(
+          "Permission Required",
+          "Please allow notifications in your device settings."
+        );
+        return;
+      }
+
+      const formattedHour = String(hour).padStart(2, "0");
+      const formattedMinute = String(minute).padStart(2, "0");
+
+      setReminderHour(formattedHour);
+      setReminderMinute(formattedMinute);
+
+      await AsyncStorage.setItem(
+        "@my_first_mobile_app_reminder_hour",
+        formattedHour
+      );
+
+      await AsyncStorage.setItem(
+        "@my_first_mobile_app_reminder_minute",
+        formattedMinute
+      );
+
+      setReminderScheduled(true);
+
+      Alert.alert(
+        "Reminder Saved",
+        `Daily attendance reminder set for ${formattedHour}:${formattedMinute}.`
+      );
+    } catch (error) {
+      console.error("Reminder scheduling error:", error);
+      Alert.alert("Error", "Could not schedule the reminder.");
+    } finally {
+      setSchedulingReminder(false);
+    }
+  };
+
+  // Send a test notification
+  const handleTestNotification = async () => {
+    if (!notifications) {
+      Alert.alert(
+        "Notifications Disabled",
+        "Please enable Notifications first."
+      );
+      return;
+    }
+
+    const success = await sendInstantNotification(
+      "Test Notification",
+      "Your student management notifications are working!"
+    );
+
+    Alert.alert(
+      success ? "Success" : "Notification Failed",
+      success
+        ? "A test notification has been sent."
+        : "Please check notification permission on your device."
+    );
+  };
+
+  // Cancel daily reminder
+  const handleCancelReminder = async () => {
+    await cancelDailyAttendanceReminder();
+    setReminderScheduled(false);
+
+    Alert.alert(
+      "Reminder Cancelled",
+      "Your daily attendance reminder has been cancelled."
+    );
   };
 
   // Update application theme
@@ -263,10 +392,20 @@ export default function SettingsScreen() {
           style: "destructive",
           onPress: async () => {
             try {
-              await AsyncStorage.removeItem(NOTIFICATIONS_KEY);
+              await cancelDailyAttendanceReminder();
+
+              await AsyncStorage.multiRemove([
+                NOTIFICATIONS_KEY,
+                "@my_first_mobile_app_reminder_hour",
+                "@my_first_mobile_app_reminder_minute",
+              ]);
+
               await setDarkMode(false);
 
               setNotifications(true);
+              setReminderHour("08");
+              setReminderMinute("00");
+              setReminderScheduled(false);
 
               Alert.alert(
                 "Success",
@@ -536,6 +675,96 @@ export default function SettingsScreen() {
 
             <View style={styles.divider} />
 
+            <View style={styles.formDivider} />
+
+            <Text style={styles.inputLabel}>
+              Daily Attendance Reminder
+            </Text>
+
+            <Text style={styles.description}>
+              Choose when you want to receive your daily attendance reminder.
+            </Text>
+
+            <View style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              marginTop: 12,
+            }}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Hour (00-23)</Text>
+                <TextInput
+                  style={styles.passwordInput}
+                  value={reminderHour}
+                  onChangeText={setReminderHour}
+                  keyboardType="number-pad"
+                  maxLength={2}
+                  placeholder="08"
+                  placeholderTextColor={colors.secondaryText}
+                />
+              </View>
+
+              <Text style={{
+                fontSize: 22,
+                fontWeight: "900",
+                color: colors.heading,
+                marginTop: 18,
+              }}>:</Text>
+
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inputLabel}>Minute (00-59)</Text>
+                <TextInput
+                  style={styles.passwordInput}
+                  value={reminderMinute}
+                  onChangeText={setReminderMinute}
+                  keyboardType="number-pad"
+                  maxLength={2}
+                  placeholder="00"
+                  placeholderTextColor={colors.secondaryText}
+                />
+              </View>
+            </View>
+
+            <Pressable
+              style={[
+                styles.primaryButton,
+                schedulingReminder && styles.disabledButton,
+              ]}
+              onPress={saveDailyReminder}
+              disabled={schedulingReminder}
+            >
+              {schedulingReminder ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.primaryButtonText}>
+                  Save Daily Reminder
+                </Text>
+              )}
+            </Pressable>
+
+            <Pressable
+              style={styles.generalRow}
+              onPress={handleTestNotification}
+            >
+              <Text style={{
+                color: colors.primary,
+                fontSize: 12,
+                fontWeight: "900",
+              }}>
+                Send Test Notification
+              </Text>
+            </Pressable>
+
+            {reminderScheduled && (
+              <Pressable
+                style={styles.deleteButton}
+                onPress={handleCancelReminder}
+              >
+                <Text style={styles.deleteButtonText}>
+                  Cancel Daily Reminder
+                </Text>
+              </Pressable>
+            )}
             {/* Dark Mode */}
             <View style={styles.settingRow}>
               <View style={styles.settingIcon}>
@@ -1102,3 +1331,7 @@ function createStyles(
     },
   });
 }
+
+
+
+

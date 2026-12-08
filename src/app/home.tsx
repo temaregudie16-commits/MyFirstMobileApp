@@ -23,12 +23,21 @@ import { router, useFocusEffect } from "expo-router";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 import AppBottomTabs from "../components/app-bottom-tabs";
-import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
+import { useAuth } from "../context/AuthContext";
+
+// --------------------------------------------------
+// STORAGE KEYS
+// --------------------------------------------------
 
 const STUDENTS_KEY = "@my_first_mobile_app_students";
+const ATTENDANCE_KEY = "@my_first_mobile_app_attendance";
 const PROFILE_PHOTO_KEY = "@my_first_mobile_app_profile_photo";
 const PROFILE_NAME_KEY = "@my_first_mobile_app_profile_name";
+
+// --------------------------------------------------
+// TYPES
+// --------------------------------------------------
 
 type Student = {
   id: string;
@@ -36,135 +45,304 @@ type Student = {
   department: string;
 };
 
-type DepartmentStatistic = {
+type AttendanceRecord = {
+  studentId: string;
+  studentName: string;
   department: string;
+  date: string;
+  status: "Present" | "Absent";
+};
+
+type DepartmentStatistic = {
+  name: string;
   count: number;
   percentage: number;
 };
 
-const DEPARTMENTS = [
-  "Software Engineering",
-  "Computer Science",
-  "Information Technology",
-  "Electrical Engineering",
-  "Civil Engineering",
-];
+// --------------------------------------------------
+// VALIDATION
+// --------------------------------------------------
+
+function isStudent(item: unknown): item is Student {
+  if (!item || typeof item !== "object") {
+    return false;
+  }
+
+  const student = item as Record<string, unknown>;
+
+  return (
+    (typeof student.id === "string" ||
+      typeof student.id === "number") &&
+    typeof student.name === "string" &&
+    typeof student.department === "string"
+  );
+}
+
+function isAttendanceRecord(
+  item: unknown
+): item is AttendanceRecord {
+  if (!item || typeof item !== "object") {
+    return false;
+  }
+
+  const record = item as Record<string, unknown>;
+
+  return (
+    typeof record.studentId === "string" &&
+    typeof record.studentName === "string" &&
+    typeof record.department === "string" &&
+    typeof record.date === "string" &&
+    (record.status === "Present" ||
+      record.status === "Absent")
+  );
+}
+
+// --------------------------------------------------
+// DATE HELPERS
+// --------------------------------------------------
+
+function getTodayDate(): string {
+  const now = new Date();
+
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+}
+
+function formatDate(date: string): string {
+  const parts = date.split("-");
+
+  if (parts.length !== 3) {
+    return date;
+  }
+
+  const [year, month, day] = parts;
+
+  return `${day}/${month}/${year}`;
+}
+
+// --------------------------------------------------
+// MAIN SCREEN
+// --------------------------------------------------
 
 export default function HomeScreen() {
-  const { user, userEmail, logout, isLoggedIn, isLoading } = useAuth();
-
   const { isDark, colors, isThemeLoading } = useTheme();
 
+  const { userEmail, logout } = useAuth();
+
   const [students, setStudents] = useState<Student[]>([]);
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
+
   const [profilePhoto, setProfilePhoto] = useState<string | null>(null);
-  const [customName, setCustomName] = useState("");
+  const [profileName, setProfileName] = useState("");
 
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isDashboardLoading, setIsDashboardLoading] = useState(true);
-  const [photoError, setPhotoError] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const displayName =
-    customName.trim() ||
-    user?.name ||
-    userEmail?.split("@")[0] ||
-    "Student";
+  // --------------------------------------------------
+  // LOAD DASHBOARD DATA
+  // --------------------------------------------------
 
-  const nameInitial = displayName.charAt(0).toUpperCase() || "S";
-
-  const accountEmail = userEmail || user?.email || "Welcome to the app";
-
-  // Load Dashboard Data
   const loadDashboard = useCallback(async () => {
     try {
-      const [savedStudents, savedPhoto, savedName] =
-        await Promise.all([
-          AsyncStorage.getItem(STUDENTS_KEY),
-          AsyncStorage.getItem(PROFILE_PHOTO_KEY),
-          AsyncStorage.getItem(PROFILE_NAME_KEY),
-        ]);
+      const [
+        savedStudents,
+        savedAttendance,
+        savedPhoto,
+        savedName,
+      ] = await Promise.all([
+        AsyncStorage.getItem(STUDENTS_KEY),
+        AsyncStorage.getItem(ATTENDANCE_KEY),
+        AsyncStorage.getItem(PROFILE_PHOTO_KEY),
+        AsyncStorage.getItem(PROFILE_NAME_KEY),
+      ]);
 
+      // Students
       if (savedStudents) {
-        const parsed: unknown = JSON.parse(savedStudents);
+        try {
+          const parsed: unknown = JSON.parse(savedStudents);
 
-        if (Array.isArray(parsed)) {
-          const validStudents = parsed.filter(
-            (item): item is Student =>
-              item !== null &&
-              typeof item === "object" &&
-              typeof item.id === "string" &&
-              typeof item.name === "string" &&
-              typeof item.department === "string"
-          );
-
-          setStudents(validStudents);
-        } else {
+          if (Array.isArray(parsed)) {
+            setStudents(
+              parsed
+                .filter(isStudent)
+                .map((student) => ({
+                  ...student,
+                  id: String(student.id),
+                }))
+            );
+          } else {
+            setStudents([]);
+          }
+        } catch {
           setStudents([]);
         }
       } else {
         setStudents([]);
       }
 
-      setProfilePhoto(savedPhoto);
-      setPhotoError(false);
-      setCustomName(savedName || "");
+      // Attendance
+      if (savedAttendance) {
+        try {
+          const parsed: unknown = JSON.parse(savedAttendance);
+
+          if (Array.isArray(parsed)) {
+            setAttendance(parsed.filter(isAttendanceRecord));
+          } else {
+            setAttendance([]);
+          }
+        } catch {
+          setAttendance([]);
+        }
+      } else {
+        setAttendance([]);
+      }
+
+      // Profile photo
+      setProfilePhoto(savedPhoto || null);
+
+      // Profile name
+      setProfileName(savedName || "");
     } catch (error) {
       console.error("Dashboard loading error:", error);
 
       Alert.alert(
         "Loading Error",
-        "Unable to load dashboard information. Please try again."
+        "Unable to load dashboard information."
       );
     } finally {
-      setIsDashboardLoading(false);
-      setIsRefreshing(false);
+      setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
-  // Reload Dashboard Whenever Screen Gets Focus
   useFocusEffect(
     useCallback(() => {
-      if (isLoading) {
-        return;
-      }
-
-      if (!isLoggedIn) {
-        router.replace("/");
-        return;
-      }
-
       loadDashboard();
-    }, [isLoading, isLoggedIn, loadDashboard])
+    }, [loadDashboard])
   );
 
-  // Pull To Refresh
-  const handleRefresh = useCallback(async () => {
-    if (isRefreshing) return;
-
-    setIsRefreshing(true);
+  const handleRefresh = async () => {
+    setRefreshing(true);
     await loadDashboard();
-  }, [isRefreshing, loadDashboard]);
+  };
 
-  // Department Statistics
+  // --------------------------------------------------
+  // TODAY'S ATTENDANCE
+  // --------------------------------------------------
+
+  const today = getTodayDate();
+
+  const todayAttendance = useMemo(() => {
+    const studentIds = new Set(
+      students.map((student) => student.id)
+    );
+
+    // Keep only today's records belonging to registered students.
+    // If duplicate records exist, the last record is used.
+    const recordsMap = new Map<string, AttendanceRecord>();
+
+    attendance
+      .filter(
+        (record) =>
+          record.date === today &&
+          studentIds.has(record.studentId)
+      )
+      .forEach((record) => {
+        recordsMap.set(record.studentId, record);
+      });
+
+    return Array.from(recordsMap.values());
+  }, [attendance, students, today]);
+
+  const presentCount = todayAttendance.filter(
+    (record) => record.status === "Present"
+  ).length;
+
+  const absentCount = todayAttendance.filter(
+    (record) => record.status === "Absent"
+  ).length;
+
+  const totalStudents = students.length;
+
+  const notMarkedCount = Math.max(
+    0,
+    totalStudents - presentCount - absentCount
+  );
+
+  const attendanceRate =
+    totalStudents > 0
+      ? Math.round((presentCount / totalStudents) * 100)
+      : 0;
+
+  // --------------------------------------------------
+  // DEPARTMENT ANALYTICS
+  // --------------------------------------------------
+
   const departmentStatistics = useMemo<DepartmentStatistic[]>(() => {
-    return DEPARTMENTS.map((department) => {
-      const count = students.filter(
-        (student) => student.department === department
-      ).length;
+    const grouped = new Map<string, number>();
 
-      const percentage =
-        students.length > 0
-          ? (count / students.length) * 100
-          : 0;
+    students.forEach((student) => {
+      const department = student.department.trim() || "Other";
 
-      return {
+      grouped.set(
         department,
-        count,
-        percentage,
-      };
+        (grouped.get(department) || 0) + 1
+      );
     });
+
+    return Array.from(grouped.entries())
+      .map(([name, count]) => ({
+        name,
+        count,
+        percentage:
+          totalStudents > 0
+            ? Math.round((count / totalStudents) * 100)
+            : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+  }, [students, totalStudents]);
+
+  // --------------------------------------------------
+  // RECENT STUDENTS
+  // --------------------------------------------------
+
+  const recentStudents = useMemo(() => {
+    return [...students].slice(-5).reverse();
   }, [students]);
 
-  // Navigation Functions
+  // --------------------------------------------------
+  // RECENT ATTENDANCE RECORDS
+  // --------------------------------------------------
+
+  const recentAttendance = useMemo(() => {
+    return [...attendance]
+      .filter((record) => {
+        return students.some(
+          (student) => student.id === record.studentId
+        );
+      })
+      .sort((a, b) => b.date.localeCompare(a.date))
+      .slice(0, 5);
+  }, [attendance, students]);
+
+  // --------------------------------------------------
+  // GREETING
+  // --------------------------------------------------
+
+  const displayName =
+    profileName.trim() ||
+    (userEmail ? userEmail.split("@")[0] : "Administrator");
+
+  const firstLetter =
+    displayName.charAt(0).toUpperCase() || "A";
+
+  // --------------------------------------------------
+  // NAVIGATION
+  // --------------------------------------------------
+
   const openStudents = () => {
     router.push("/students");
   };
@@ -173,12 +351,12 @@ export default function HomeScreen() {
     router.push("/attendance");
   };
 
-  const openAttendanceReports = () => {
-    router.push("/attendance-reports");
+  const openAttendanceHistory = () => {
+    router.push("/attendance-history");
   };
 
-  const openApiUsers = () => {
-    router.push("/api-users");
+  const openAttendanceReports = () => {
+    router.push("/attendance-reports");
   };
 
   const openProfile = () => {
@@ -189,26 +367,29 @@ export default function HomeScreen() {
     router.push("/settings");
   };
 
+  const openApiUsers = () => {
+    router.push("/api-users");
+  };
+
   const openExplore = () => {
     router.push("/explore");
   };
 
-  const openStudentDetails = (student: Student) => {
+  const openStudentDetails = (studentId: string) => {
     router.push({
       pathname: "/student-details",
-      params: {
-        id: student.id,
-        name: student.name,
-        department: student.department,
-      },
+      params: { id: studentId },
     });
   };
 
-  // Logout
+  // --------------------------------------------------
+  // LOGOUT
+  // --------------------------------------------------
+
   const handleLogout = () => {
     Alert.alert(
       "Logout",
-      "Are you sure you want to log out?",
+      "Are you sure you want to logout?",
       [
         {
           text: "Cancel",
@@ -220,13 +401,12 @@ export default function HomeScreen() {
           onPress: async () => {
             try {
               await logout();
-              router.replace("/");
             } catch (error) {
               console.error("Logout error:", error);
 
               Alert.alert(
-                "Logout Failed",
-                "Unable to log out. Please try again."
+                "Logout Error",
+                "Unable to logout. Please try again."
               );
             }
           },
@@ -235,8 +415,11 @@ export default function HomeScreen() {
     );
   };
 
-  // Loading Screen
-  if (isLoading || isThemeLoading || isDashboardLoading) {
+  // --------------------------------------------------
+  // LOADING SCREEN
+  // --------------------------------------------------
+
+  if (isThemeLoading || loading) {
     return (
       <SafeAreaView
         style={[
@@ -265,65 +448,9 @@ export default function HomeScreen() {
     );
   }
 
-  if (!isLoggedIn) {
-    return null;
-  }
-
-  // Quick Actions
-  const quickActions = [
-    {
-      title: "Students",
-      subtitle: "Manage student records",
-      emoji: "🎓",
-      background: isDark ? "#18345A" : "#DBEAFE",
-      onPress: openStudents,
-    },
-    {
-      title: "Attendance",
-      subtitle: "Track student attendance",
-      emoji: "📋",
-      background: isDark ? "#16483D" : "#D1FAE5",
-      onPress: openAttendance,
-    },
-    {
-      title: "Attendance Reports",
-      subtitle: "View attendance statistics",
-      emoji: "📊",
-      background: isDark ? "#49345E" : "#F3E8FF",
-      onPress: openAttendanceReports,
-    },
-    {
-      title: "API Users",
-      subtitle: "Explore API users",
-      emoji: "🌐",
-      background: isDark ? "#16483D" : "#D1FAE5",
-      onPress: openApiUsers,
-    },
-    {
-      title: "Profile",
-      subtitle: "Manage your account",
-      emoji: "👤",
-      background: isDark ? "#49345E" : "#F3E8FF",
-      onPress: openProfile,
-    },
-    {
-      title: "Settings",
-      subtitle: "Customize your app",
-      emoji: "⚙️",
-      background: isDark ? "#59401F" : "#FEF3C7",
-      onPress: openSettings,
-    },
-    {
-      title: "Explore",
-      subtitle: "Discover app features",
-      emoji: "🧭",
-      background: isDark ? "#3B315C" : "#EDE9FE",
-      onPress: openExplore,
-    },
-  ];
-
-  // Latest Five Students
-  const recentStudents = [...students].slice(-5).reverse();
+  // --------------------------------------------------
+  // MAIN UI
+  // --------------------------------------------------
 
   return (
     <SafeAreaView
@@ -334,136 +461,119 @@ export default function HomeScreen() {
       edges={["top"]}
     >
       <StatusBar
-        barStyle={isDark ? "light-content" : "dark-content"}
-      />
+  barStyle={isDark ? "light-content" : "dark-content"}
+/>
 
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.content}
         refreshControl={
           <RefreshControl
-            refreshing={isRefreshing}
+            refreshing={refreshing}
             onRefresh={handleRefresh}
             tintColor={colors.primary}
             colors={[colors.primary]}
           />
         }
       >
-        {/* HEADER */}
+        {/* ==========================================
+            HEADER
+        ========================================== */}
+
         <View style={styles.header}>
-          <View style={styles.headerText}>
-            <Text style={styles.smallTitle}>
-              STUDENT MANAGEMENT
+          <View style={styles.headerLeft}>
+            <Text style={styles.eyebrow}>
+              STUDENT MANAGEMENT SYSTEM
             </Text>
 
             <Text
               style={[
-                styles.heading,
+                styles.pageTitle,
                 { color: colors.heading },
               ]}
             >
-              Dashboard
+              Admin Dashboard
             </Text>
 
             <Text
               style={[
-                styles.headerSubtitle,
+                styles.headerDate,
                 { color: colors.secondaryText },
               ]}
             >
-              Your student overview
+              {new Date().toLocaleDateString("en-US", {
+                weekday: "long",
+                year: "numeric",
+                month: "long",
+                day: "numeric",
+              })}
             </Text>
           </View>
 
           <Pressable
+            onPress={openProfile}
             style={[
-              styles.logoutButton,
+              styles.profileButton,
               {
-                borderColor: colors.border,
                 backgroundColor: colors.card,
+                borderColor: colors.border,
               },
             ]}
-            onPress={handleLogout}
-            accessibilityRole="button"
           >
-            <Text
-              style={[
-                styles.logoutText,
-                { color: colors.heading },
-              ]}
-            >
-              Logout
-            </Text>
+            {profilePhoto ? (
+              <Image
+                source={{ uri: profilePhoto }}
+                style={styles.profileImage}
+              />
+            ) : (
+              <Text
+                style={[
+                  styles.profileInitial,
+                  { color: colors.primary },
+                ]}
+              >
+                {firstLetter}
+              </Text>
+            )}
           </Pressable>
         </View>
 
-        {/* WELCOME CARD */}
+        {/* ==========================================
+            WELCOME CARD
+        ========================================== */}
+
         <View style={styles.welcomeCard}>
-          <View style={styles.welcomeTop}>
-            <View style={styles.welcomeTextContainer}>
-              <Text style={styles.welcomeLabel}>
-                WELCOME BACK
-              </Text>
+          <View style={styles.welcomeContent}>
+            <Text style={styles.welcomeEyebrow}>
+              WELCOME BACK
+            </Text>
 
-              <Text
-                style={styles.welcomeTitle}
-                numberOfLines={2}
-              >
-                Hello, {displayName}!
-              </Text>
+            <Text style={styles.welcomeTitle}>
+              Hello, {displayName}!
+            </Text>
 
-              <Text
-                style={styles.email}
-                numberOfLines={1}
-              >
-                {accountEmail}
-              </Text>
-            </View>
+            <Text style={styles.welcomeDescription}>
+              Manage your students and monitor academic
+              attendance from one place.
+            </Text>
 
             <Pressable
-              style={styles.profilePhotoButton}
-              onPress={openProfile}
-              accessibilityRole="button"
-              accessibilityLabel="Open profile"
+              style={styles.welcomeButton}
+              onPress={openStudents}
             >
-              {profilePhoto && !photoError ? (
-                <Image
-                  source={{ uri: profilePhoto }}
-                  style={styles.profilePhoto}
-                  onError={() => setPhotoError(true)}
-                />
-              ) : (
-                <View style={styles.profileInitial}>
-                  <Text style={styles.profileInitialText}>
-                    {nameInitial}
-                  </Text>
-                </View>
-              )}
-
-              <View style={styles.editPhotoBadge}>
-                <Text style={styles.editPhotoText}>✎</Text>
-              </View>
+              <Text style={styles.welcomeButtonText}>
+                Manage Students →
+              </Text>
             </Pressable>
           </View>
 
-          <Text style={styles.welcomeDescription}>
-            Manage your student information and explore your
-            application features from one place.
-          </Text>
-
-          <Pressable
-            style={styles.profileLink}
-            onPress={openProfile}
-            accessibilityRole="button"
-          >
-            <Text style={styles.profileLinkText}>
-              View My Profile {"→"}
-            </Text>
-          </Pressable>
+          <Text style={styles.welcomeEmoji}>🎓</Text>
         </View>
 
-        {/* QUICK ACTIONS */}
+        {/* ==========================================
+            QUICK ACTIONS
+        ========================================== */}
+
         <View style={styles.sectionHeader}>
           <Text
             style={[
@@ -473,115 +583,189 @@ export default function HomeScreen() {
           >
             Quick Actions
           </Text>
-
-          <Text
-            style={[
-              styles.sectionCaption,
-              { color: colors.secondaryText },
-            ]}
-          >
-            Access your application features
-          </Text>
         </View>
 
         <View style={styles.quickActions}>
-          {quickActions.map((action) => (
-            <Pressable
-              key={action.title}
-              style={[
-                styles.quickActionCard,
-                {
-                  backgroundColor: colors.card,
-                  borderColor: colors.border,
-                },
-              ]}
-              onPress={action.onPress}
-              accessibilityRole="button"
-              accessibilityLabel={`${action.title}: ${action.subtitle}`}
-            >
-              <View
-                style={[
-                  styles.quickActionIcon,
-                  { backgroundColor: action.background },
-                ]}
-              >
-                <Text style={styles.quickEmoji}>
-                  {action.emoji}
-                </Text>
-              </View>
-
-              <Text
-                style={[
-                  styles.quickActionTitle,
-                  { color: colors.heading },
-                ]}
-              >
-                {action.title}
-              </Text>
-
-              <Text
-                style={[
-                  styles.quickActionSubtitle,
-                  { color: colors.secondaryText },
-                ]}
-              >
-                {action.subtitle}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
-
-        {/* OVERVIEW */}
-        <View style={styles.sectionHeader}>
-          <Text
+          <Pressable
+            onPress={openStudents}
             style={[
-              styles.sectionTitle,
-              { color: colors.heading },
-            ]}
-          >
-            Overview
-          </Text>
-
-          <Text
-            style={[
-              styles.sectionCaption,
-              { color: colors.secondaryText },
-            ]}
-          >
-            Your student records summary
-          </Text>
-        </View>
-
-        <View
-          style={[
-            styles.statsCard,
-            {
-              backgroundColor: colors.card,
-              borderColor: colors.border,
-            },
-          ]}
-        >
-          <View
-            style={[
-              styles.statIcon,
+              styles.quickActionCard,
               {
-                backgroundColor: isDark
-                  ? "#18345A"
-                  : "#DBEAFE",
+                backgroundColor: colors.card,
+                borderColor: colors.border,
               },
             ]}
           >
-            <Text style={styles.statEmoji}>🎓</Text>
+            <Text style={styles.quickActionEmoji}>👨‍🎓</Text>
+            <Text
+              style={[
+                styles.quickActionTitle,
+                { color: colors.heading },
+              ]}
+            >
+              Students
+            </Text>
+            <Text
+              style={[
+                styles.quickActionDescription,
+                { color: colors.secondaryText },
+              ]}
+            >
+              Manage records
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={openAttendance}
+            style={[
+              styles.quickActionCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <Text style={styles.quickActionEmoji}>📋</Text>
+            <Text
+              style={[
+                styles.quickActionTitle,
+                { color: colors.heading },
+              ]}
+            >
+              Attendance
+            </Text>
+            <Text
+              style={[
+                styles.quickActionDescription,
+                { color: colors.secondaryText },
+              ]}
+            >
+              Mark attendance
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={openAttendanceHistory}
+            style={[
+              styles.quickActionCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <Text style={styles.quickActionEmoji}>📅</Text>
+            <Text
+              style={[
+                styles.quickActionTitle,
+                { color: colors.heading },
+              ]}
+            >
+              History
+            </Text>
+            <Text
+              style={[
+                styles.quickActionDescription,
+                { color: colors.secondaryText },
+              ]}
+            >
+              View records
+            </Text>
+          </Pressable>
+
+          <Pressable
+            onPress={openAttendanceReports}
+            style={[
+              styles.quickActionCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <Text style={styles.quickActionEmoji}>📊</Text>
+            <Text
+              style={[
+                styles.quickActionTitle,
+                { color: colors.heading },
+              ]}
+            >
+              Reports
+            </Text>
+            <Text
+              style={[
+                styles.quickActionDescription,
+                { color: colors.secondaryText },
+              ]}
+            >
+              View analytics
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* ==========================================
+            OVERVIEW
+        ========================================== */}
+
+        <View style={styles.sectionHeader}>
+          <View>
+            <Text
+              style={[
+                styles.sectionTitle,
+                { color: colors.heading },
+              ]}
+            >
+              Dashboard Overview
+            </Text>
+
+            <Text
+              style={[
+                styles.sectionSubtitle,
+                { color: colors.secondaryText },
+              ]}
+            >
+              Your student statistics
+            </Text>
           </View>
 
-          <View style={styles.statInfo}>
+          <Pressable onPress={openStudents}>
+            <Text
+              style={[
+                styles.viewAllText,
+                { color: colors.primary },
+              ]}
+            >
+              View All
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.statisticsGrid}>
+          <View
+            style={[
+              styles.statCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.statIcon,
+                { backgroundColor: "#DBEAFE" },
+              ]}
+            >
+              <Text style={styles.statEmoji}>👨‍🎓</Text>
+            </View>
+
             <Text
               style={[
                 styles.statNumber,
                 { color: colors.heading },
               ]}
             >
-              {students.length}
+              {totalStudents}
             </Text>
 
             <Text
@@ -594,164 +778,360 @@ export default function HomeScreen() {
             </Text>
           </View>
 
-          <View style={styles.statBadge}>
-            <Text style={styles.statBadgeText}>
-              Records
-            </Text>
-          </View>
-        </View>
-
-        {/* MANAGE STUDENTS */}
-        <Pressable
-          style={styles.manageButton}
-          onPress={openStudents}
-          accessibilityRole="button"
-        >
-          <View style={styles.manageInfo}>
-            <Text style={styles.manageButtonText}>
-              Manage Students
-            </Text>
-
-            <Text style={styles.manageSubtitle}>
-              View, add, edit and delete student records
-            </Text>
-          </View>
-
-          <Text style={styles.manageArrow}>{"→"}</Text>
-        </Pressable>
-
-        {/* ATTENDANCE SHORTCUT */}
-        <Pressable
-          style={styles.attendanceButton}
-          onPress={openAttendance}
-          accessibilityRole="button"
-          accessibilityLabel="Open Attendance Management"
-        >
-          <View style={styles.attendanceIcon}>
-            <Text style={styles.attendanceEmoji}>📋</Text>
-          </View>
-
-          <View style={styles.attendanceInfo}>
-            <Text style={styles.attendanceTitle}>
-              Attendance Management
-            </Text>
-
-            <Text style={styles.attendanceSubtitle}>
-              Record and monitor student attendance
-            </Text>
-          </View>
-
-          <Text style={styles.attendanceArrow}>{"→"}</Text>
-        </Pressable>
-
-        {/* ATTENDANCE REPORTS SHORTCUT */}
-        <Pressable
-          style={styles.reportsButton}
-          onPress={openAttendanceReports}
-          accessibilityRole="button"
-          accessibilityLabel="Open Attendance Reports"
-        >
-          <View style={styles.reportsIcon}>
-            <Text style={styles.reportsEmoji}>📊</Text>
-          </View>
-
-          <View style={styles.reportsInfo}>
-            <Text style={styles.reportsTitle}>
-              Attendance Reports
-            </Text>
-
-            <Text style={styles.reportsSubtitle}>
-              View attendance rates and student performance
-            </Text>
-          </View>
-
-          <Text style={styles.reportsArrow}>{"→"}</Text>
-        </Pressable>
-
-        {/* DEPARTMENT STATISTICS */}
-        <View style={styles.sectionHeader}>
-          <Text
-            style={[
-              styles.sectionTitle,
-              { color: colors.heading },
-            ]}
-          >
-            Department Statistics
-          </Text>
-
-          <Text
-            style={[
-              styles.sectionCaption,
-              { color: colors.secondaryText },
-            ]}
-          >
-            Student distribution by department
-          </Text>
-        </View>
-
-        {departmentStatistics.map((item) => (
           <View
-            key={item.department}
             style={[
-              styles.departmentCard,
+              styles.statCard,
               {
                 backgroundColor: colors.card,
                 borderColor: colors.border,
               },
             ]}
           >
-            <View style={styles.departmentTop}>
-              <Text
-                style={[
-                  styles.departmentName,
-                  { color: colors.text },
-                ]}
-              >
-                {item.department}
-              </Text>
-
-              <Text
-                style={[
-                  styles.departmentCount,
-                  { color: colors.heading },
-                ]}
-              >
-                {item.count}
-              </Text>
-            </View>
-
             <View
               style={[
-                styles.progressBackground,
-                {
-                  backgroundColor: isDark
-                    ? "#334155"
-                    : "#E2E8F0",
-                },
+                styles.statIcon,
+                { backgroundColor: "#DCFCE7" },
               ]}
             >
-              <View
-                style={[
-                  styles.progressFill,
-                  { width: `${item.percentage}%` },
-                ]}
-              />
+              <Text style={styles.statEmoji}>✅</Text>
             </View>
 
             <Text
               style={[
-                styles.percentageText,
+                styles.statNumber,
+                { color: "#16A34A" },
+              ]}
+            >
+              {presentCount}
+            </Text>
+
+            <Text
+              style={[
+                styles.statLabel,
                 { color: colors.secondaryText },
               ]}
             >
-              {item.percentage.toFixed(1)}% of all students
+              Present Today
             </Text>
           </View>
-        ))}
 
-        {/* RECENT STUDENTS */}
-        <View style={styles.recentHeader}>
-          <View style={styles.recentTitleContainer}>
+          <View
+            style={[
+              styles.statCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.statIcon,
+                { backgroundColor: "#FEE2E2" },
+              ]}
+            >
+              <Text style={styles.statEmoji}>❌</Text>
+            </View>
+
+            <Text
+              style={[
+                styles.statNumber,
+                { color: "#DC2626" },
+              ]}
+            >
+              {absentCount}
+            </Text>
+
+            <Text
+              style={[
+                styles.statLabel,
+                { color: colors.secondaryText },
+              ]}
+            >
+              Absent Today
+            </Text>
+          </View>
+
+          <View
+            style={[
+              styles.statCard,
+              {
+                backgroundColor: colors.card,
+                borderColor: colors.border,
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.statIcon,
+                { backgroundColor: "#FEF3C7" },
+              ]}
+            >
+              <Text style={styles.statEmoji}>⏳</Text>
+            </View>
+
+            <Text
+              style={[
+                styles.statNumber,
+                { color: "#D97706" },
+              ]}
+            >
+              {notMarkedCount}
+            </Text>
+
+            <Text
+              style={[
+                styles.statLabel,
+                { color: colors.secondaryText },
+              ]}
+            >
+              Not Marked
+            </Text>
+          </View>
+        </View>
+
+        {/* ==========================================
+            ATTENDANCE RATE
+        ========================================== */}
+
+        <View
+          style={[
+            styles.attendanceCard,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <View style={styles.attendanceHeader}>
+            <View style={styles.attendanceTitleArea}>
+              <Text
+                style={[
+                  styles.cardTitle,
+                  { color: colors.heading },
+                ]}
+              >
+                Today's Attendance
+              </Text>
+
+              <Text
+                style={[
+                  styles.cardSubtitle,
+                  { color: colors.secondaryText },
+                ]}
+              >
+                {formatDate(today)}
+              </Text>
+            </View>
+
+            <Text
+              style={[
+                styles.attendancePercentage,
+                { color: colors.primary },
+              ]}
+            >
+              {attendanceRate}%
+            </Text>
+          </View>
+
+          <View
+            style={[
+              styles.progressBackground,
+              {
+                backgroundColor: isDark
+                  ? "#334155"
+                  : "#E5E7EB",
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.progressFill,
+                {
+                  width: `${attendanceRate}%`,
+                  backgroundColor: colors.primary,
+                },
+              ]}
+            />
+          </View>
+
+          <View style={styles.attendanceLegend}>
+            <View style={styles.legendItem}>
+              <View
+                style={[
+                  styles.legendDot,
+                  { backgroundColor: "#16A34A" },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.legendText,
+                  { color: colors.secondaryText },
+                ]}
+              >
+                Present: {presentCount}
+              </Text>
+            </View>
+
+            <View style={styles.legendItem}>
+              <View
+                style={[
+                  styles.legendDot,
+                  { backgroundColor: "#DC2626" },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.legendText,
+                  { color: colors.secondaryText },
+                ]}
+              >
+                Absent: {absentCount}
+              </Text>
+            </View>
+
+            <View style={styles.legendItem}>
+              <View
+                style={[
+                  styles.legendDot,
+                  { backgroundColor: "#D97706" },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.legendText,
+                  { color: colors.secondaryText },
+                ]}
+              >
+                Not Marked: {notMarkedCount}
+              </Text>
+            </View>
+          </View>
+
+          <Pressable
+            style={[
+              styles.outlineButton,
+              { borderColor: colors.primary },
+            ]}
+            onPress={openAttendance}
+          >
+            <Text
+              style={[
+                styles.outlineButtonText,
+                { color: colors.primary },
+              ]}
+            >
+              Manage Today's Attendance →
+            </Text>
+          </Pressable>
+        </View>
+
+        {/* ==========================================
+            DEPARTMENT ANALYTICS
+        ========================================== */}
+
+        <View style={styles.sectionHeader}>
+          <View>
+            <Text
+              style={[
+                styles.sectionTitle,
+                { color: colors.heading },
+              ]}
+            >
+              Department Analytics
+            </Text>
+
+            <Text
+              style={[
+                styles.sectionSubtitle,
+                { color: colors.secondaryText },
+              ]}
+            >
+              Student distribution by department
+            </Text>
+          </View>
+        </View>
+
+        <View
+          style={[
+            styles.departmentCard,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          {departmentStatistics.length === 0 ? (
+            <View style={styles.emptySmall}>
+              <Text style={styles.emptyEmoji}>📊</Text>
+
+              <Text
+                style={[
+                  styles.emptyText,
+                  { color: colors.secondaryText },
+                ]}
+              >
+                No department data available yet.
+              </Text>
+            </View>
+          ) : (
+            departmentStatistics.map((department) => (
+              <View
+                key={department.name}
+                style={styles.departmentItem}
+              >
+                <View style={styles.departmentHeader}>
+                  <Text
+                    style={[
+                      styles.departmentName,
+                      { color: colors.heading },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {department.name}
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.departmentCount,
+                      { color: colors.secondaryText },
+                    ]}
+                  >
+                    {department.count} students · {department.percentage}%
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.departmentProgressBackground,
+                    {
+                      backgroundColor: isDark
+                        ? "#334155"
+                        : "#E5E7EB",
+                    },
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.departmentProgressFill,
+                      {
+                        width: `${department.percentage}%`,
+                        backgroundColor: colors.primary,
+                      },
+                    ]}
+                  />
+                </View>
+              </View>
+            ))
+          )}
+        </View>
+
+        {/* ==========================================
+            RECENT STUDENTS
+        ========================================== */}
+
+        <View style={styles.sectionHeader}>
+          <View>
             <Text
               style={[
                 styles.sectionTitle,
@@ -763,147 +1143,411 @@ export default function HomeScreen() {
 
             <Text
               style={[
-                styles.sectionCaption,
+                styles.sectionSubtitle,
                 { color: colors.secondaryText },
               ]}
             >
-              Your latest student records
+              Recently listed student records
             </Text>
           </View>
 
-          <Pressable
-            onPress={openStudents}
-            accessibilityRole="button"
-          >
-            <Text style={styles.viewAll}>
-              View All {"→"}
+          <Pressable onPress={openStudents}>
+            <Text
+              style={[
+                styles.viewAllText,
+                { color: colors.primary },
+              ]}
+            >
+              View All
             </Text>
           </Pressable>
         </View>
 
-        {recentStudents.length === 0 ? (
-          <View
-            style={[
-              styles.emptyCard,
-              {
-                backgroundColor: colors.card,
-                borderColor: colors.border,
-              },
-            ]}
-          >
-            <Text style={styles.emptyEmoji}>📚</Text>
-
-            <Text
-              style={[
-                styles.emptyText,
-                { color: colors.heading },
-              ]}
-            >
-              No Students Yet
-            </Text>
-
-            <Text
-              style={[
-                styles.emptySubtext,
-                { color: colors.secondaryText },
-              ]}
-            >
-              Start building your student records by adding
-              your first student.
-            </Text>
-
-            <Pressable
-              style={styles.emptyButton}
-              onPress={openStudents}
-              accessibilityRole="button"
-            >
-              <Text style={styles.emptyButtonText}>
-                Add First Student
-              </Text>
-            </Pressable>
-          </View>
-        ) : (
-          recentStudents.map((student) => (
-            <Pressable
-              key={student.id}
-              style={[
-                styles.studentCard,
-                {
-                  backgroundColor: colors.card,
-                  borderColor: colors.border,
-                },
-              ]}
-              onPress={() => openStudentDetails(student)}
-              accessibilityRole="button"
-              accessibilityLabel={`Open ${student.name} details`}
-            >
-              <View
-                style={[
-                  styles.avatar,
-                  {
-                    backgroundColor: isDark
-                      ? "#18345A"
-                      : "#DBEAFE",
-                  },
-                ]}
-              >
-                <Text
-                  style={[
-                    styles.avatarText,
-                    {
-                      color: isDark
-                        ? "#93C5FD"
-                        : "#1D4ED8",
-                    },
-                  ]}
-                >
-                  {student.name.charAt(0).toUpperCase()}
-                </Text>
-              </View>
-
-              <View style={styles.studentInfo}>
-                <Text
-                  style={[
-                    styles.studentName,
-                    { color: colors.heading },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {student.name}
-                </Text>
-
-                <Text
-                  style={[
-                    styles.studentDepartment,
-                    { color: colors.secondaryText },
-                  ]}
-                  numberOfLines={1}
-                >
-                  {student.department}
-                </Text>
-              </View>
+        <View
+          style={[
+            styles.listCard,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          {recentStudents.length === 0 ? (
+            <View style={styles.emptySmall}>
+              <Text style={styles.emptyEmoji}>👨‍🎓</Text>
 
               <Text
                 style={[
-                  styles.arrow,
+                  styles.emptyText,
                   { color: colors.secondaryText },
                 ]}
               >
-                {"›"}
+                No students registered yet.
               </Text>
-            </Pressable>
-          ))
-        )}
 
-        {/* FOOTER */}
+              <Pressable
+                style={styles.smallPrimaryButton}
+                onPress={openStudents}
+              >
+                <Text style={styles.smallPrimaryButtonText}>
+                  Open Students
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            recentStudents.map((student, index) => (
+              <Pressable
+                key={student.id}
+                onPress={() => openStudentDetails(student.id)}
+                style={[
+                  styles.studentRow,
+                  index !== recentStudents.length - 1 && {
+                    borderBottomWidth: 1,
+                    borderBottomColor: colors.border,
+                  },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.studentAvatar,
+                    {
+                      backgroundColor: isDark
+                        ? "#1E3A5F"
+                        : "#DBEAFE",
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.studentAvatarText,
+                      {
+                        color: isDark
+                          ? "#93C5FD"
+                          : "#1D4ED8",
+                      },
+                    ]}
+                  >
+                    {student.name.charAt(0).toUpperCase()}
+                  </Text>
+                </View>
+
+                <View style={styles.studentInfo}>
+                  <Text
+                    style={[
+                      styles.studentName,
+                      { color: colors.heading },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {student.name}
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.studentDepartment,
+                      { color: colors.secondaryText },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {student.department}
+                  </Text>
+                </View>
+
+                <Text
+                  style={[
+                    styles.studentArrow,
+                    { color: colors.primary },
+                  ]}
+                >
+                  →
+                </Text>
+              </Pressable>
+            ))
+          )}
+        </View>
+
+        {/* ==========================================
+            RECENT ATTENDANCE
+        ========================================== */}
+
+        <View style={styles.sectionHeader}>
+          <View>
+            <Text
+              style={[
+                styles.sectionTitle,
+                { color: colors.heading },
+              ]}
+            >
+              Recent Attendance Records
+            </Text>
+
+            <Text
+              style={[
+                styles.sectionSubtitle,
+                { color: colors.secondaryText },
+              ]}
+            >
+              Latest saved attendance records
+            </Text>
+          </View>
+
+          <Pressable onPress={openAttendanceHistory}>
+            <Text
+              style={[
+                styles.viewAllText,
+                { color: colors.primary },
+              ]}
+            >
+              View All
+            </Text>
+          </Pressable>
+        </View>
+
+        <View
+          style={[
+            styles.listCard,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          {recentAttendance.length === 0 ? (
+            <View style={styles.emptySmall}>
+              <Text style={styles.emptyEmoji}>📭</Text>
+
+              <Text
+                style={[
+                  styles.emptyText,
+                  { color: colors.secondaryText },
+                ]}
+              >
+                No attendance records available.
+              </Text>
+
+              <Pressable
+                style={styles.smallPrimaryButton}
+                onPress={openAttendance}
+              >
+                <Text style={styles.smallPrimaryButtonText}>
+                  Mark Attendance
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            recentAttendance.map((record, index) => (
+              <View
+                key={`${record.studentId}-${record.date}-${index}`}
+                style={[
+                  styles.attendanceRow,
+                  index !== recentAttendance.length - 1 && {
+                    borderBottomWidth: 1,
+                    borderBottomColor: colors.border,
+                  },
+                ]}
+              >
+                <View style={styles.attendanceRecordInfo}>
+                  <Text
+                    style={[
+                      styles.studentName,
+                      { color: colors.heading },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {record.studentName}
+                  </Text>
+
+                  <Text
+                    style={[
+                      styles.studentDepartment,
+                      { color: colors.secondaryText },
+                    ]}
+                  >
+                    {record.department} · {formatDate(record.date)}
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.statusBadge,
+                    {
+                      backgroundColor:
+                        record.status === "Present"
+                          ? isDark
+                            ? "#14532D"
+                            : "#DCFCE7"
+                          : isDark
+                            ? "#7F1D1D"
+                            : "#FEE2E2",
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.statusText,
+                      {
+                        color:
+                          record.status === "Present"
+                            ? isDark
+                              ? "#86EFAC"
+                              : "#15803D"
+                            : isDark
+                              ? "#FCA5A5"
+                              : "#B91C1C",
+                      },
+                    ]}
+                  >
+                    {record.status}
+                  </Text>
+                </View>
+              </View>
+            ))
+          )}
+        </View>
+
+        {/* ==========================================
+            MORE OPTIONS
+        ========================================== */}
+
+        <View style={styles.sectionHeader}>
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: colors.heading },
+            ]}
+          >
+            More Options
+          </Text>
+        </View>
+
+        <View
+          style={[
+            styles.moreOptionsCard,
+            {
+              backgroundColor: colors.card,
+              borderColor: colors.border,
+            },
+          ]}
+        >
+          <Pressable
+            style={styles.optionRow}
+            onPress={openApiUsers}
+          >
+            <Text style={styles.optionEmoji}>🌐</Text>
+
+            <Text
+              style={[
+                styles.optionText,
+                { color: colors.heading },
+              ]}
+            >
+              API Users
+            </Text>
+
+            <Text style={styles.optionArrow}>→</Text>
+          </Pressable>
+
+          <View
+            style={[
+              styles.optionDivider,
+              { backgroundColor: colors.border },
+            ]}
+          />
+
+          <Pressable
+            style={styles.optionRow}
+            onPress={openExplore}
+          >
+            <Text style={styles.optionEmoji}>🧭</Text>
+
+            <Text
+              style={[
+                styles.optionText,
+                { color: colors.heading },
+              ]}
+            >
+              Explore
+            </Text>
+
+            <Text style={styles.optionArrow}>→</Text>
+          </Pressable>
+
+          <View
+            style={[
+              styles.optionDivider,
+              { backgroundColor: colors.border },
+            ]}
+          />
+
+          <Pressable
+            style={styles.optionRow}
+            onPress={openProfile}
+          >
+            <Text style={styles.optionEmoji}>👤</Text>
+
+            <Text
+              style={[
+                styles.optionText,
+                { color: colors.heading },
+              ]}
+            >
+              My Profile
+            </Text>
+
+            <Text style={styles.optionArrow}>→</Text>
+          </Pressable>
+
+          <View
+            style={[
+              styles.optionDivider,
+              { backgroundColor: colors.border },
+            ]}
+          />
+
+          <Pressable
+            style={styles.optionRow}
+            onPress={openSettings}
+          >
+            <Text style={styles.optionEmoji}>⚙️</Text>
+
+            <Text
+              style={[
+                styles.optionText,
+                { color: colors.heading },
+              ]}
+            >
+              Settings
+            </Text>
+
+            <Text style={styles.optionArrow}>→</Text>
+          </Pressable>
+        </View>
+
+        {/* ==========================================
+            LOGOUT
+        ========================================== */}
+
+        <Pressable
+          style={styles.logoutButton}
+          onPress={handleLogout}
+        >
+          <Text style={styles.logoutButtonText}>
+            Logout
+          </Text>
+        </Pressable>
+
+        {/* ==========================================
+            FOOTER
+        ========================================== */}
+
         <View style={styles.footer}>
           <Text
             style={[
               styles.footerText,
-              { color: colors.heading },
+              { color: colors.secondaryText },
             ]}
           >
-            My First Mobile App
+            Student Management System
           </Text>
 
           <Text
@@ -912,7 +1556,7 @@ export default function HomeScreen() {
               { color: colors.secondaryText },
             ]}
           >
-            Student Management System
+            Admin Dashboard
           </Text>
         </View>
       </ScrollView>
@@ -922,6 +1566,10 @@ export default function HomeScreen() {
   );
 }
 
+// --------------------------------------------------
+// STYLES
+// --------------------------------------------------
+
 const styles = StyleSheet.create({
   container: {
     flex: 1,
@@ -929,556 +1577,528 @@ const styles = StyleSheet.create({
 
   loadingContainer: {
     flex: 1,
-    justifyContent: "center",
     alignItems: "center",
+    justifyContent: "center",
   },
 
   loadingText: {
-    fontSize: 15,
+    fontSize: 13,
     fontWeight: "700",
-    marginTop: 10,
+    marginTop: 12,
   },
 
-  scrollContent: {
+  content: {
     padding: 18,
-    paddingBottom: 30,
+    paddingBottom: 35,
   },
+
+  // Header
 
   header: {
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
+    justifyContent: "space-between",
     marginBottom: 20,
   },
 
-  headerText: {
+  headerLeft: {
     flex: 1,
   },
 
-  smallTitle: {
+  eyebrow: {
     color: "#2563EB",
+    fontSize: 9,
+    fontWeight: "900",
+    letterSpacing: 1.2,
+  },
+
+  pageTitle: {
+    fontSize: 25,
+    fontWeight: "900",
+    marginTop: 5,
+  },
+
+  headerDate: {
     fontSize: 10,
-    fontWeight: "900",
-    letterSpacing: 1,
+    marginTop: 5,
   },
 
-  heading: {
-    fontSize: 28,
-    fontWeight: "900",
-    marginTop: 4,
-  },
-
-  headerSubtitle: {
-    fontSize: 12,
-    marginTop: 4,
-  },
-
-  logoutButton: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
+  profileButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 16,
     borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+    marginLeft: 12,
   },
 
-  logoutText: {
-    fontWeight: "800",
-    fontSize: 12,
+  profileImage: {
+    width: "100%",
+    height: "100%",
   },
+
+  profileInitial: {
+    fontSize: 21,
+    fontWeight: "900",
+  },
+
+  // Welcome
 
   welcomeCard: {
     backgroundColor: "#1D4ED8",
-    padding: 22,
     borderRadius: 20,
-    marginBottom: 24,
-    elevation: 4,
-    shadowColor: "#1D4ED8",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-  },
-
-  welcomeTop: {
+    padding: 20,
     flexDirection: "row",
-    justifyContent: "space-between",
     alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 25,
+    overflow: "hidden",
   },
 
-  welcomeTextContainer: {
+  welcomeContent: {
     flex: 1,
-    paddingRight: 10,
+    paddingRight: 5,
   },
 
-  welcomeLabel: {
+  welcomeEyebrow: {
     color: "#BFDBFE",
-    fontSize: 10,
+    fontSize: 9,
     fontWeight: "900",
     letterSpacing: 1.2,
   },
 
   welcomeTitle: {
     color: "#FFFFFF",
-    fontSize: 19,
+    fontSize: 21,
     fontWeight: "900",
-    marginTop: 9,
-  },
-
-  email: {
-    color: "#DBEAFE",
-    fontSize: 11,
     marginTop: 7,
-  },
-
-  profilePhotoButton: {
-    width: 72,
-    height: 72,
-    position: "relative",
-  },
-
-  profilePhoto: {
-    width: 72,
-    height: 72,
-    borderRadius: 23,
-    borderWidth: 3,
-    borderColor: "#FFFFFF",
-  },
-
-  profileInitial: {
-    width: 72,
-    height: 72,
-    borderRadius: 23,
-    backgroundColor: "#DBEAFE",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 3,
-    borderColor: "#FFFFFF",
-  },
-
-  profileInitialText: {
-    color: "#1D4ED8",
-    fontSize: 29,
-    fontWeight: "900",
-  },
-
-  editPhotoBadge: {
-    position: "absolute",
-    right: -4,
-    bottom: -4,
-    width: 25,
-    height: 25,
-    borderRadius: 13,
-    backgroundColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-
-  editPhotoText: {
-    color: "#1D4ED8",
-    fontSize: 15,
-    fontWeight: "900",
   },
 
   welcomeDescription: {
     color: "#DBEAFE",
-    fontSize: 12,
-    marginTop: 15,
-    lineHeight: 19,
-  },
-
-  profileLink: {
-    alignSelf: "flex-start",
-    marginTop: 14,
-    backgroundColor: "#1E40AF",
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-  },
-
-  profileLinkText: {
-    color: "#FFFFFF",
     fontSize: 11,
-    fontWeight: "800",
+    lineHeight: 17,
+    marginTop: 8,
+    maxWidth: 250,
   },
+
+  welcomeButton: {
+    backgroundColor: "#FFFFFF",
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    borderRadius: 9,
+    alignSelf: "flex-start",
+    marginTop: 15,
+  },
+
+  welcomeButtonText: {
+    color: "#1D4ED8",
+    fontSize: 10,
+    fontWeight: "900",
+  },
+
+  welcomeEmoji: {
+    fontSize: 43,
+    marginLeft: 5,
+  },
+
+  // Sections
 
   sectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
     marginBottom: 12,
     marginTop: 5,
   },
 
   sectionTitle: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: "900",
   },
 
-  sectionCaption: {
-    fontSize: 11,
+  sectionSubtitle: {
+    fontSize: 10,
     marginTop: 4,
   },
+
+  viewAllText: {
+    fontSize: 11,
+    fontWeight: "900",
+  },
+
+  // Quick Actions
 
   quickActions: {
     flexDirection: "row",
     flexWrap: "wrap",
     justifyContent: "space-between",
-    rowGap: 12,
-    marginBottom: 22,
+    rowGap: 10,
+    marginBottom: 25,
   },
 
   quickActionCard: {
-    width: "47%",
-    minHeight: 145,
-    padding: 15,
-    borderRadius: 15,
+    width: "48.5%",
+    borderRadius: 14,
     borderWidth: 1,
+    padding: 14,
   },
 
-  quickActionIcon: {
-    width: 43,
-    height: 43,
-    borderRadius: 13,
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 12,
-  },
-
-  quickEmoji: {
-    fontSize: 22,
+  quickActionEmoji: {
+    fontSize: 23,
+    marginBottom: 9,
   },
 
   quickActionTitle: {
-    fontSize: 14,
+    fontSize: 12,
     fontWeight: "900",
   },
 
-  quickActionSubtitle: {
-    fontSize: 10,
-    marginTop: 5,
+  quickActionDescription: {
+    fontSize: 9,
+    marginTop: 4,
   },
 
-  statsCard: {
-    borderRadius: 16,
-    padding: 18,
+  // Statistics
+
+  statisticsGrid: {
     flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 14,
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    rowGap: 10,
+    marginBottom: 18,
+  },
+
+  statCard: {
+    width: "48.5%",
     borderWidth: 1,
+    borderRadius: 15,
+    padding: 14,
   },
 
   statIcon: {
-    width: 54,
-    height: 54,
-    borderRadius: 15,
+    width: 38,
+    height: 38,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
-    marginRight: 15,
+    marginBottom: 10,
   },
 
   statEmoji: {
-    fontSize: 25,
-  },
-
-  statInfo: {
-    flex: 1,
+    fontSize: 19,
   },
 
   statNumber: {
-    fontSize: 27,
+    fontSize: 25,
     fontWeight: "900",
   },
 
   statLabel: {
-    fontSize: 12,
-    marginTop: 2,
+    fontSize: 10,
+    marginTop: 4,
+    fontWeight: "600",
   },
 
-  statBadge: {
-    backgroundColor: "#DCFCE7",
+  // Attendance
+
+  attendanceCard: {
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 25,
+  },
+
+  attendanceHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 15,
+  },
+
+  attendanceTitleArea: {
+    flex: 1,
+  },
+
+  cardTitle: {
+    fontSize: 14,
+    fontWeight: "900",
+  },
+
+  cardSubtitle: {
+    fontSize: 10,
+    marginTop: 4,
+  },
+
+  attendancePercentage: {
+    fontSize: 24,
+    fontWeight: "900",
+  },
+
+  progressBackground: {
+    height: 10,
+    borderRadius: 20,
+    overflow: "hidden",
+  },
+
+  progressFill: {
+    height: "100%",
+    borderRadius: 20,
+  },
+
+  attendanceLegend: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    columnGap: 13,
+    rowGap: 10,
+    marginTop: 16,
+  },
+
+  legendItem: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 5,
+    marginRight: 5,
+  },
+
+  legendText: {
+    fontSize: 9,
+    fontWeight: "700",
+  },
+
+  outlineButton: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: "center",
+    marginTop: 17,
+  },
+
+  outlineButtonText: {
+    fontSize: 10,
+    fontWeight: "900",
+  },
+
+  // Department Analytics
+
+  departmentCard: {
+    borderWidth: 1,
+    borderRadius: 15,
+    padding: 15,
+    marginBottom: 25,
+  },
+
+  departmentItem: {
+    marginBottom: 17,
+  },
+
+  departmentHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 8,
+  },
+
+  departmentName: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "800",
+    marginRight: 8,
+  },
+
+  departmentCount: {
+    fontSize: 9,
+    fontWeight: "700",
+  },
+
+  departmentProgressBackground: {
+    height: 7,
+    borderRadius: 20,
+    overflow: "hidden",
+  },
+
+  departmentProgressFill: {
+    height: "100%",
+    borderRadius: 20,
+  },
+
+  // Lists
+
+  listCard: {
+    borderWidth: 1,
+    borderRadius: 15,
+    paddingHorizontal: 13,
+    marginBottom: 25,
+  },
+
+  studentRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 13,
+  },
+
+  studentAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 11,
+  },
+
+  studentAvatarText: {
+    fontSize: 16,
+    fontWeight: "900",
+  },
+
+  studentInfo: {
+    flex: 1,
+    paddingRight: 8,
+  },
+
+  studentName: {
+    fontSize: 11,
+    fontWeight: "900",
+  },
+
+  studentDepartment: {
+    fontSize: 9,
+    marginTop: 4,
+  },
+
+  studentArrow: {
+    fontSize: 19,
+    fontWeight: "900",
+  },
+
+  attendanceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 13,
+  },
+
+  attendanceRecordInfo: {
+    flex: 1,
+    paddingRight: 8,
+  },
+
+  statusBadge: {
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 20,
   },
 
-  statBadgeText: {
-    color: "#15803D",
-    fontSize: 10,
-    fontWeight: "800",
-  },
-
-  manageButton: {
-    backgroundColor: "#2563EB",
-    borderRadius: 14,
-    padding: 17,
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 12,
-  },
-
-  manageInfo: {
-    flex: 1,
-  },
-
-  manageButtonText: {
-    color: "#FFFFFF",
-    fontWeight: "900",
-    fontSize: 14,
-  },
-
-  manageSubtitle: {
-    color: "#DBEAFE",
-    fontSize: 10,
-    marginTop: 5,
-  },
-
-  manageArrow: {
-    color: "#FFFFFF",
-    fontSize: 23,
-    marginLeft: 10,
-  },
-
-  // Attendance Shortcut
-  attendanceButton: {
-    backgroundColor: "#0F766E",
-    borderRadius: 14,
-    padding: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 12,
-  },
-
-  attendanceIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: "#CCFBF1",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 13,
-  },
-
-  attendanceEmoji: {
-    fontSize: 24,
-  },
-
-  attendanceInfo: {
-    flex: 1,
-  },
-
-  attendanceTitle: {
-    color: "#FFFFFF",
-    fontSize: 14,
+  statusText: {
+    fontSize: 9,
     fontWeight: "900",
   },
 
-  attendanceSubtitle: {
-    color: "#CCFBF1",
-    fontSize: 10,
-    marginTop: 5,
-  },
+  // Empty States
 
-  attendanceArrow: {
-    color: "#FFFFFF",
-    fontSize: 24,
-    marginLeft: 8,
-  },
-
-  // Attendance Reports Shortcut
-  reportsButton: {
-    backgroundColor: "#6D28D9",
-    borderRadius: 14,
-    padding: 16,
-    flexDirection: "row",
+  emptySmall: {
     alignItems: "center",
-    marginBottom: 24,
-  },
-
-  reportsIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 14,
-    backgroundColor: "#EDE9FE",
-    alignItems: "center",
-    justifyContent: "center",
-    marginRight: 13,
-  },
-
-  reportsEmoji: {
-    fontSize: 24,
-  },
-
-  reportsInfo: {
-    flex: 1,
-  },
-
-  reportsTitle: {
-    color: "#FFFFFF",
-    fontSize: 14,
-    fontWeight: "900",
-  },
-
-  reportsSubtitle: {
-    color: "#DDD6FE",
-    fontSize: 10,
-    marginTop: 5,
-  },
-
-  reportsArrow: {
-    color: "#FFFFFF",
-    fontSize: 24,
-    marginLeft: 8,
-  },
-
-  departmentCard: {
-    padding: 15,
-    borderRadius: 14,
-    marginBottom: 10,
-    borderWidth: 1,
-  },
-
-  departmentTop: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginBottom: 10,
-  },
-
-  departmentName: {
-    fontSize: 12,
-    fontWeight: "700",
-    flex: 1,
-    marginRight: 10,
-  },
-
-  departmentCount: {
-    fontWeight: "900",
-    fontSize: 14,
-  },
-
-  progressBackground: {
-    height: 7,
-    borderRadius: 10,
-    overflow: "hidden",
-  },
-
-  progressFill: {
-    height: 7,
-    backgroundColor: "#2563EB",
-    borderRadius: 10,
-  },
-
-  percentageText: {
-    fontSize: 10,
-    marginTop: 7,
-  },
-
-  recentHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginTop: 18,
-    marginBottom: 12,
-  },
-
-  recentTitleContainer: {
-    flex: 1,
-  },
-
-  viewAll: {
-    color: "#2563EB",
-    fontSize: 12,
-    fontWeight: "800",
-  },
-
-  emptyCard: {
-    borderRadius: 14,
-    padding: 22,
-    alignItems: "center",
-    borderWidth: 1,
+    paddingVertical: 23,
   },
 
   emptyEmoji: {
     fontSize: 30,
-    marginBottom: 10,
+    marginBottom: 9,
   },
 
   emptyText: {
-    fontWeight: "800",
-    fontSize: 14,
-  },
-
-  emptySubtext: {
-    fontSize: 11,
-    marginTop: 7,
+    fontSize: 10,
     textAlign: "center",
-    lineHeight: 17,
+    lineHeight: 16,
   },
 
-  emptyButton: {
+  smallPrimaryButton: {
     backgroundColor: "#2563EB",
-    paddingHorizontal: 18,
-    paddingVertical: 11,
-    borderRadius: 10,
-    marginTop: 16,
+    borderRadius: 9,
+    paddingHorizontal: 15,
+    paddingVertical: 10,
+    marginTop: 13,
   },
 
-  emptyButtonText: {
+  smallPrimaryButtonText: {
     color: "#FFFFFF",
-    fontSize: 12,
-    fontWeight: "800",
+    fontSize: 10,
+    fontWeight: "900",
   },
 
-  studentCard: {
-    padding: 14,
-    borderRadius: 14,
-    marginBottom: 10,
+  // More Options
+
+  moreOptionsCard: {
+    borderWidth: 1,
+    borderRadius: 15,
+    paddingHorizontal: 14,
+    marginBottom: 20,
+  },
+
+  optionRow: {
     flexDirection: "row",
     alignItems: "center",
-    borderWidth: 1,
+    paddingVertical: 15,
   },
 
-  avatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
+  optionEmoji: {
+    fontSize: 18,
     marginRight: 12,
   },
 
-  avatarText: {
-    fontWeight: "900",
-    fontSize: 17,
-  },
-
-  studentInfo: {
+  optionText: {
     flex: 1,
-  },
-
-  studentName: {
+    fontSize: 11,
     fontWeight: "800",
-    fontSize: 13,
   },
 
-  studentDepartment: {
-    fontSize: 10,
-    marginTop: 4,
+  optionArrow: {
+    color: "#2563EB",
+    fontSize: 17,
+    fontWeight: "900",
   },
 
-  arrow: {
-    fontSize: 25,
-    marginLeft: 8,
+  optionDivider: {
+    height: 1,
   },
+
+  // Logout
+
+  logoutButton: {
+    backgroundColor: "#FEE2E2",
+    borderRadius: 11,
+    paddingVertical: 14,
+    alignItems: "center",
+    marginBottom: 20,
+  },
+
+  logoutButtonText: {
+    color: "#B91C1C",
+    fontSize: 12,
+    fontWeight: "900",
+  },
+
+  // Footer
 
   footer: {
     alignItems: "center",
-    marginTop: 25,
-    marginBottom: 10,
+    paddingVertical: 15,
   },
 
   footerText: {
-    fontSize: 12,
+    fontSize: 10,
     fontWeight: "800",
   },
 
   footerSubtext: {
-    fontSize: 10,
-    marginTop: 5,
+    fontSize: 9,
+    marginTop: 4,
   },
 });

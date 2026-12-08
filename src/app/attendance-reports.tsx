@@ -15,6 +15,7 @@ import {
   ActivityIndicator,
   RefreshControl,
   Alert,
+  TextInput,
 } from "react-native";
 
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -57,6 +58,21 @@ type DailyReport = {
 
 type FilterType = "All" | "Present" | "Absent";
 
+function isValidDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+
+  return (
+    date.getFullYear() === year &&
+    date.getMonth() === month - 1 &&
+    date.getDate() === day
+  );
+}
+
 function isAttendanceRecord(
   value: unknown
 ): value is AttendanceRecord {
@@ -67,30 +83,37 @@ function isAttendanceRecord(
   const record = value as Record<string, unknown>;
 
   return (
-    typeof record.studentId === "string" &&
+    (typeof record.studentId === "string" ||
+      typeof record.studentId === "number") &&
     typeof record.studentName === "string" &&
     typeof record.department === "string" &&
     typeof record.date === "string" &&
+    isValidDate(record.date) &&
     (record.status === "Present" ||
       record.status === "Absent")
   );
 }
 
 function formatDate(date: string): string {
-  const parts = date.split("-");
-
-  if (parts.length !== 3) {
+  if (!isValidDate(date)) {
     return date;
   }
 
-  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  const [year, month, day] = date.split("-");
+  return `${day}/${month}/${year}`;
 }
 
 function escapeCSV(value: string): string {
-  return `"${value.replace(/"/g, '""')}"`;
+  let safeValue = value;
+
+  // Prevent spreadsheet formula injection.
+  if (/^[=+\-@\t\r]/.test(safeValue)) {
+    safeValue = "'" + safeValue;
+  }
+
+  return `"${safeValue.replace(/"/g, '""')}"`;
 }
 
-// Escape text before inserting it into HTML.
 function escapeHTML(value: string): string {
   return value.replace(/[&<>"']/g, (character) => {
     const entities: Record<string, string> = {
@@ -130,6 +153,15 @@ function createCSV(records: AttendanceRecord[]): string {
   );
 }
 
+function getTodayDate(): string {
+  const today = new Date();
+  const year = today.getFullYear();
+  const month = String(today.getMonth() + 1).padStart(2, "0");
+  const day = String(today.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+}
+
 export default function AttendanceReportsScreen() {
   const { colors, isDark } = useTheme();
 
@@ -143,12 +175,24 @@ export default function AttendanceReportsScreen() {
   const [selectedFilter, setSelectedFilter] =
     useState<FilterType>("All");
 
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedDepartment, setSelectedDepartment] =
+    useState("All");
+
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+
+  const [dateFilterEnabled, setDateFilterEnabled] = useState(false);
+
+  const styles = useMemo(
+    () => createStyles(colors, isDark),
+    [colors, isDark]
+  );
+
   // LOAD ATTENDANCE RECORDS
   const loadReports = useCallback(async () => {
     try {
-      const stored = await AsyncStorage.getItem(
-        ATTENDANCE_KEY
-      );
+      const stored = await AsyncStorage.getItem(ATTENDANCE_KEY);
 
       if (!stored) {
         setRecords([]);
@@ -158,7 +202,14 @@ export default function AttendanceReportsScreen() {
       const parsed: unknown = JSON.parse(stored);
 
       if (Array.isArray(parsed)) {
-        setRecords(parsed.filter(isAttendanceRecord));
+        const validRecords = parsed
+          .filter(isAttendanceRecord)
+          .map((record) => ({
+            ...record,
+            studentId: String(record.studentId),
+          }));
+
+        setRecords(validRecords);
       } else {
         setRecords([]);
       }
@@ -185,17 +236,106 @@ export default function AttendanceReportsScreen() {
     }, [loadReports])
   );
 
+  // DEPARTMENT OPTIONS
+  const departments = useMemo(() => {
+    const values = Array.from(
+      new Set(
+        records
+          .map((record) => record.department.trim())
+          .filter(Boolean)
+      )
+    ).sort((a, b) => a.localeCompare(b));
+
+    return ["All", ...values];
+  }, [records]);
+
+  // FILTER RECORDS
+  const filteredRecords = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+
+    return records
+      .filter((record) => {
+        const matchesSearch =
+          !query ||
+          record.studentName.toLowerCase().includes(query) ||
+          record.studentId.toLowerCase().includes(query) ||
+          record.department.toLowerCase().includes(query);
+
+        const matchesStatus =
+          selectedFilter === "All" ||
+          record.status === selectedFilter;
+
+        const matchesDepartment =
+          selectedDepartment === "All" ||
+          record.department === selectedDepartment;
+
+        let matchesDate = true;
+
+        if (dateFilterEnabled) {
+          if (startDate && !isValidDate(startDate)) {
+            matchesDate = false;
+          }
+
+          if (endDate && !isValidDate(endDate)) {
+            matchesDate = false;
+          }
+
+          if (
+            startDate &&
+            isValidDate(startDate) &&
+            record.date < startDate
+          ) {
+            matchesDate = false;
+          }
+
+          if (
+            endDate &&
+            isValidDate(endDate) &&
+            record.date > endDate
+          ) {
+            matchesDate = false;
+          }
+
+          if (
+            startDate &&
+            endDate &&
+            isValidDate(startDate) &&
+            isValidDate(endDate) &&
+            startDate > endDate
+          ) {
+            matchesDate = false;
+          }
+        }
+
+        return (
+          matchesSearch &&
+          matchesStatus &&
+          matchesDepartment &&
+          matchesDate
+        );
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [
+    records,
+    searchQuery,
+    selectedFilter,
+    selectedDepartment,
+    startDate,
+    endDate,
+    dateFilterEnabled,
+  ]);
+
   // OVERALL STATISTICS
   const statistics = useMemo(() => {
-    const present = records.filter(
+    const present = filteredRecords.filter(
       (record) => record.status === "Present"
     ).length;
 
-    const absent = records.filter(
+    const absent = filteredRecords.filter(
       (record) => record.status === "Absent"
     ).length;
 
-    const total = records.length;
+    const total = filteredRecords.length;
 
     const percentage =
       total > 0
@@ -208,13 +348,13 @@ export default function AttendanceReportsScreen() {
       absent,
       percentage,
     };
-  }, [records]);
+  }, [filteredRecords]);
 
   // STUDENT PERFORMANCE
   const studentReports = useMemo(() => {
     const grouped = new Map<string, StudentReport>();
 
-    records.forEach((record) => {
+    filteredRecords.forEach((record) => {
       const existing = grouped.get(record.studentId);
 
       if (existing) {
@@ -248,30 +388,25 @@ export default function AttendanceReportsScreen() {
               )
             : 0,
       }))
-      .sort((a, b) =>
-        a.studentName.localeCompare(b.studentName)
-      );
-  }, [records]);
+      .sort((a, b) => b.percentage - a.percentage);
+  }, [filteredRecords]);
 
-  // FILTER ATTENDANCE RECORDS
-  const filteredRecords = useMemo(() => {
-    const filtered =
-      selectedFilter === "All"
-        ? [...records]
-        : records.filter(
-            (record) => record.status === selectedFilter
-          );
+  // TOP AND LOWEST PERFORMERS
+  const topStudents = useMemo(
+    () => studentReports.slice(0, 3),
+    [studentReports]
+  );
 
-    return filtered.sort((a, b) =>
-      b.date.localeCompare(a.date)
-    );
-  }, [records, selectedFilter]);
+  const lowestStudents = useMemo(
+    () => [...studentReports].reverse().slice(0, 3),
+    [studentReports]
+  );
 
   // DAILY REPORTS
   const dailyReports = useMemo(() => {
     const grouped = new Map<string, DailyReport>();
 
-    records.forEach((record) => {
+    filteredRecords.forEach((record) => {
       const existing = grouped.get(record.date);
 
       if (existing) {
@@ -295,7 +430,7 @@ export default function AttendanceReportsScreen() {
     return Array.from(grouped.values()).sort(
       (a, b) => b.date.localeCompare(a.date)
     );
-  }, [records]);
+  }, [filteredRecords]);
 
   // REFRESH
   const onRefresh = useCallback(() => {
@@ -303,16 +438,26 @@ export default function AttendanceReportsScreen() {
     loadReports();
   }, [loadReports]);
 
+  // RESET FILTERS
+  const resetFilters = () => {
+    setSearchQuery("");
+    setSelectedFilter("All");
+    setSelectedDepartment("All");
+    setStartDate("");
+    setEndDate("");
+    setDateFilterEnabled(false);
+  };
+
   // EXPORT CSV
   const exportToCSV = async () => {
     if (exportingCSV || exportingPDF) {
       return;
     }
 
-    if (records.length === 0) {
+    if (filteredRecords.length === 0) {
       Alert.alert(
         "No Attendance Data",
-        "There are no attendance records to export."
+        "There are no matching attendance records to export."
       );
       return;
     }
@@ -320,7 +465,7 @@ export default function AttendanceReportsScreen() {
     try {
       setExportingCSV(true);
 
-      const csvContent = createCSV(records);
+      const csvContent = createCSV(filteredRecords);
       const directory = FileSystem.documentDirectory;
 
       if (!directory) {
@@ -342,8 +487,7 @@ export default function AttendanceReportsScreen() {
         }
       );
 
-      const sharingAvailable =
-        await Sharing.isAvailableAsync();
+      const sharingAvailable = await Sharing.isAvailableAsync();
 
       if (!sharingAvailable) {
         Alert.alert(
@@ -376,10 +520,10 @@ export default function AttendanceReportsScreen() {
       return;
     }
 
-    if (records.length === 0) {
+    if (filteredRecords.length === 0) {
       Alert.alert(
         "No Attendance Data",
-        "There are no attendance records to export."
+        "There are no matching attendance records to export."
       );
       return;
     }
@@ -387,7 +531,7 @@ export default function AttendanceReportsScreen() {
     try {
       setExportingPDF(true);
 
-      const tableRows = records
+      const tableRows = filteredRecords
         .map((record) => {
           const statusColor =
             record.status === "Present" ? "#15803D" : "#DC2626";
@@ -398,7 +542,7 @@ export default function AttendanceReportsScreen() {
               <td>${escapeHTML(record.studentName)}</td>
               <td>${escapeHTML(record.department)}</td>
               <td>${escapeHTML(formatDate(record.date))}</td>
-              <td style="color: ${statusColor}; font-weight: bold;">
+              <td style="color:${statusColor};font-weight:bold;">
                 ${escapeHTML(record.status)}
               </td>
             </tr>
@@ -423,7 +567,6 @@ export default function AttendanceReportsScreen() {
               h1 {
                 color: #2057B4;
                 text-align: center;
-                margin-bottom: 5px;
               }
 
               .subtitle {
@@ -485,11 +628,13 @@ export default function AttendanceReportsScreen() {
             </p>
 
             <div class="summary">
-              <strong>Overall Statistics</strong><br />
+              <strong>Filtered Report Summary</strong><br />
               Total Records: ${statistics.total}<br />
               Present: ${statistics.present}<br />
               Absent: ${statistics.absent}<br />
-              Attendance Rate: ${statistics.percentage}%
+              Attendance Rate: ${statistics.percentage}%<br />
+              Students: ${studentReports.length}<br />
+              Generated: ${escapeHTML(new Date().toLocaleString())}
             </div>
 
             <table>
@@ -521,8 +666,7 @@ export default function AttendanceReportsScreen() {
         height: 595,
       });
 
-      const sharingAvailable =
-        await Sharing.isAvailableAsync();
+      const sharingAvailable = await Sharing.isAvailableAsync();
 
       if (!sharingAvailable) {
         Alert.alert(
@@ -548,8 +692,6 @@ export default function AttendanceReportsScreen() {
       setExportingPDF(false);
     }
   };
-
-  const styles = createStyles(colors, isDark);
 
   // LOADING SCREEN
   if (loading) {
@@ -615,7 +757,7 @@ export default function AttendanceReportsScreen() {
           </Pressable>
         </View>
 
-        {/* CSV EXPORT */}
+        {/* EXPORT BUTTONS */}
         <Pressable
           style={[
             styles.exportButton,
@@ -632,13 +774,10 @@ export default function AttendanceReportsScreen() {
           )}
 
           <Text style={styles.exportButtonText}>
-            {exportingCSV
-              ? "Preparing CSV..."
-              : "Export Attendance to CSV"}
+            {exportingCSV ? "Preparing CSV..." : "Export Filtered Records to CSV"}
           </Text>
         </Pressable>
 
-        {/* PDF EXPORT */}
         <Pressable
           style={[
             styles.pdfButton,
@@ -655,15 +794,173 @@ export default function AttendanceReportsScreen() {
           )}
 
           <Text style={styles.exportButtonText}>
-            {exportingPDF
-              ? "Preparing PDF..."
-              : "Export Attendance to PDF"}
+            {exportingPDF ? "Preparing PDF..." : "Export Filtered Records to PDF"}
           </Text>
         </Pressable>
 
         <Text style={styles.exportHelper}>
-          Export all attendance records to CSV or PDF.
+          Exports include the records matching your selected filters.
         </Text>
+
+        {/* FILTERS */}
+        <View style={styles.filterCard}>
+          <View style={styles.filterHeader}>
+            <Text style={styles.cardTitle}>Report Filters</Text>
+
+            <Pressable onPress={resetFilters}>
+              <Text style={styles.resetText}>Reset All</Text>
+            </Pressable>
+          </View>
+
+          <Text style={styles.inputLabel}>Search Student</Text>
+
+          <View style={styles.searchContainer}>
+            <Text style={styles.searchIcon}>🔍</Text>
+
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Name, Student ID or department"
+              placeholderTextColor={colors.secondaryText}
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              autoCapitalize="none"
+            />
+          </View>
+
+          <Text style={styles.inputLabel}>Department</Text>
+
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.departmentList}
+          >
+            {departments.map((department) => (
+              <Pressable
+                key={department}
+                onPress={() => setSelectedDepartment(department)}
+                style={[
+                  styles.departmentChip,
+                  selectedDepartment === department &&
+                    styles.activeDepartmentChip,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.departmentChipText,
+                    selectedDepartment === department &&
+                      styles.activeDepartmentChipText,
+                  ]}
+                >
+                  {department}
+                </Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+
+          <Text style={styles.inputLabel}>Attendance Status</Text>
+
+          <View style={styles.filterRow}>
+            {(["All", "Present", "Absent"] as const).map(
+              (filter) => (
+                <Pressable
+                  key={filter}
+                  onPress={() => setSelectedFilter(filter)}
+                  style={[
+                    styles.filterButton,
+                    selectedFilter === filter && styles.activeFilter,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterText,
+                      selectedFilter === filter &&
+                        styles.activeFilterText,
+                    ]}
+                  >
+                    {filter}
+                  </Text>
+                </Pressable>
+              )
+            )}
+          </View>
+
+          <View style={styles.dateFilterHeader}>
+            <Text style={styles.inputLabel}>Date Range</Text>
+
+            <Pressable
+              onPress={() =>
+                setDateFilterEnabled(!dateFilterEnabled)
+              }
+              style={[
+                styles.toggleButton,
+                dateFilterEnabled && styles.toggleButtonActive,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.toggleText,
+                  dateFilterEnabled && styles.toggleTextActive,
+                ]}
+              >
+                {dateFilterEnabled ? "Enabled" : "Disabled"}
+              </Text>
+            </Pressable>
+          </View>
+
+          {dateFilterEnabled && (
+            <>
+              <TextInput
+                style={styles.dateInput}
+                placeholder="Start date: YYYY-MM-DD"
+                placeholderTextColor={colors.secondaryText}
+                value={startDate}
+                onChangeText={setStartDate}
+                autoCapitalize="none"
+              />
+
+              <TextInput
+                style={styles.dateInput}
+                placeholder="End date: YYYY-MM-DD"
+                placeholderTextColor={colors.secondaryText}
+                value={endDate}
+                onChangeText={setEndDate}
+                autoCapitalize="none"
+              />
+
+              <Text style={styles.dateHint}>
+                Example: 2026-12-01
+              </Text>
+
+              {startDate &&
+                !isValidDate(startDate) && (
+                  <Text style={styles.validationText}>
+                    Enter a valid start date.
+                  </Text>
+                )}
+
+              {endDate &&
+                !isValidDate(endDate) && (
+                  <Text style={styles.validationText}>
+                    Enter a valid end date.
+                  </Text>
+                )}
+
+              {startDate &&
+                endDate &&
+                isValidDate(startDate) &&
+                isValidDate(endDate) &&
+                startDate > endDate && (
+                  <Text style={styles.validationText}>
+                    Start date cannot be after end date.
+                  </Text>
+                )}
+            </>
+          )}
+
+          <Text style={styles.resultCount}>
+            Showing {filteredRecords.length} of {records.length} records
+          </Text>
+        </View>
 
         {/* OVERALL STATISTICS */}
         <Text style={styles.sectionTitle}>
@@ -700,7 +997,7 @@ export default function AttendanceReportsScreen() {
           />
         </View>
 
-        {/* ATTENDANCE RATE */}
+        {/* OVERALL RATE */}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>
             Overall Attendance Rate
@@ -720,12 +1017,48 @@ export default function AttendanceReportsScreen() {
           </View>
 
           <Text style={styles.helperText}>
-            {statistics.present} present out of{" "}
-            {statistics.total} attendance records
+            {statistics.present} present out of {statistics.total} attendance records
           </Text>
         </View>
 
-        {/* STUDENT PERFORMANCE */}
+        {/* TOP PERFORMERS */}
+        <Text style={styles.sectionTitle}>
+          Top Performing Students
+        </Text>
+
+        {topStudents.length === 0 ? (
+          <EmptyState styles={styles} />
+        ) : (
+          topStudents.map((student, index) => (
+            <StudentPerformanceCard
+              key={student.studentId}
+              student={student}
+              rank={index + 1}
+              styles={styles}
+            />
+          ))
+        )}
+
+        {/* LOWEST PERFORMERS */}
+        <Text style={styles.sectionTitle}>
+          Lowest Attendance Students
+        </Text>
+
+        {lowestStudents.length === 0 ? (
+          <EmptyState styles={styles} />
+        ) : (
+          lowestStudents.map((student, index) => (
+            <StudentPerformanceCard
+              key={student.studentId}
+              student={student}
+              rank={index + 1}
+              styles={styles}
+              low
+            />
+          ))
+        )}
+
+        {/* ALL STUDENT PERFORMANCE */}
         <Text style={styles.sectionTitle}>
           Student Performance
         </Text>
@@ -734,49 +1067,11 @@ export default function AttendanceReportsScreen() {
           <EmptyState styles={styles} />
         ) : (
           studentReports.map((student) => (
-            <View
+            <StudentPerformanceCard
               key={student.studentId}
-              style={styles.studentCard}
-            >
-              <View style={styles.studentHeader}>
-                <View style={styles.studentInfo}>
-                  <Text style={styles.studentName}>
-                    {student.studentName}
-                  </Text>
-
-                  <Text style={styles.department}>
-                    {student.department}
-                  </Text>
-                </View>
-
-                <Text style={styles.studentPercentage}>
-                  {student.percentage}%
-                </Text>
-              </View>
-
-              <View style={styles.progressBackground}>
-                <View
-                  style={[
-                    styles.progressFill,
-                    { width: `${student.percentage}%` },
-                  ]}
-                />
-              </View>
-
-              <View style={styles.studentStats}>
-                <Text style={styles.presentText}>
-                  Present: {student.present}
-                </Text>
-
-                <Text style={styles.absentText}>
-                  Absent: {student.absent}
-                </Text>
-
-                <Text style={styles.helperText}>
-                  Total: {student.total}
-                </Text>
-              </View>
-            </View>
+              student={student}
+              styles={styles}
+            />
           ))
         )}
 
@@ -806,6 +1101,15 @@ export default function AttendanceReportsScreen() {
                   </Text>
                 </View>
 
+                <View style={styles.progressBackground}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      { width: `${rate}%` },
+                    ]}
+                  />
+                </View>
+
                 <View style={styles.dailyStats}>
                   <Text style={styles.presentText}>
                     Present: {day.present}
@@ -824,39 +1128,10 @@ export default function AttendanceReportsScreen() {
           })
         )}
 
-        {/* ATTENDANCE RECORDS */}
+        {/* RECORDS */}
         <Text style={styles.sectionTitle}>
           Attendance Records
         </Text>
-
-        <View style={styles.filterRow}>
-          {(["All", "Present", "Absent"] as const).map(
-            (filter) => (
-              <Pressable
-                key={filter}
-                onPress={() => setSelectedFilter(filter)}
-                style={[
-                  styles.filterButton,
-                  selectedFilter === filter && styles.activeFilter,
-                ]}
-                accessibilityRole="button"
-                accessibilityState={{
-                  selected: selectedFilter === filter,
-                }}
-              >
-                <Text
-                  style={[
-                    styles.filterText,
-                    selectedFilter === filter &&
-                      styles.activeFilterText,
-                  ]}
-                >
-                  {filter}
-                </Text>
-              </Pressable>
-            )
-          )}
-        </View>
 
         {filteredRecords.length === 0 ? (
           <EmptyState styles={styles} />
@@ -869,6 +1144,10 @@ export default function AttendanceReportsScreen() {
               <View style={styles.recordInfo}>
                 <Text style={styles.studentName}>
                   {record.studentName}
+                </Text>
+
+                <Text style={styles.helperText}>
+                  ID: {record.studentId}
                 </Text>
 
                 <Text style={styles.helperText}>
@@ -899,14 +1178,22 @@ export default function AttendanceReportsScreen() {
           ))
         )}
 
-        {/* ATTENDANCE MANAGEMENT */}
+        {/* NAVIGATION */}
         <Pressable
           style={styles.primaryButton}
           onPress={() => router.push("/attendance")}
-          accessibilityRole="button"
         >
           <Text style={styles.primaryButtonText}>
             Go to Attendance Management
+          </Text>
+        </Pressable>
+
+        <Pressable
+          style={styles.secondaryButton}
+          onPress={() => router.push("/attendance-history")}
+        >
+          <Text style={styles.secondaryButtonText}>
+            View Attendance History
           </Text>
         </Pressable>
 
@@ -917,7 +1204,7 @@ export default function AttendanceReportsScreen() {
           </Text>
 
           <Text style={styles.footerSubtitle}>
-            Student Attendance Reports
+            Student Attendance Analytics & Reports
           </Text>
         </View>
       </ScrollView>
@@ -952,6 +1239,71 @@ function StatCard({
   );
 }
 
+// STUDENT PERFORMANCE CARD
+function StudentPerformanceCard({
+  student,
+  rank,
+  styles,
+  low = false,
+}: {
+  student: StudentReport;
+  rank?: number;
+  styles: ReturnType<typeof createStyles>;
+  low?: boolean;
+}) {
+  return (
+    <View style={styles.studentCard}>
+      <View style={styles.studentHeader}>
+        <View style={styles.studentInfo}>
+          <Text style={styles.studentName}>
+            {rank ? `#${rank}  ` : ""}
+            {student.studentName}
+          </Text>
+
+          <Text style={styles.department}>
+            ID: {student.studentId} • {student.department}
+          </Text>
+        </View>
+
+        <Text
+          style={[
+            styles.studentPercentage,
+            low && styles.lowPercentage,
+          ]}
+        >
+          {student.percentage}%
+        </Text>
+      </View>
+
+      <View style={styles.progressBackground}>
+        <View
+          style={[
+            styles.progressFill,
+            {
+              width: `${student.percentage}%`,
+              backgroundColor: low ? "#DC2626" : "#16A34A",
+            },
+          ]}
+        />
+      </View>
+
+      <View style={styles.studentStats}>
+        <Text style={styles.presentText}>
+          Present: {student.present}
+        </Text>
+
+        <Text style={styles.absentText}>
+          Absent: {student.absent}
+        </Text>
+
+        <Text style={styles.helperText}>
+          Total: {student.total}
+        </Text>
+      </View>
+    </View>
+  );
+}
+
 // EMPTY STATE
 function EmptyState({
   styles,
@@ -967,7 +1319,7 @@ function EmptyState({
       </Text>
 
       <Text style={styles.helperText}>
-        Attendance records will appear here after you save attendance.
+        Attendance records will appear here after you save attendance or change your filters.
       </Text>
     </View>
   );
@@ -983,7 +1335,7 @@ function createStyles(colors: any, isDark: boolean) {
 
     content: {
       padding: 18,
-      paddingBottom: 30,
+      paddingBottom: 35,
     },
 
     header: {
@@ -1045,19 +1397,18 @@ function createStyles(colors: any, isDark: boolean) {
     },
 
     disabledButton: {
-      opacity: 0.65,
+      opacity: 0.6,
     },
 
     exportIcon: {
       fontSize: 19,
-      marginRight: 10,
+      marginRight: 8,
     },
 
     exportButtonText: {
       color: "#FFFFFF",
-      fontSize: 14,
+      fontSize: 13,
       fontWeight: "800",
-      marginLeft: 8,
     },
 
     exportHelper: {
@@ -1067,11 +1418,188 @@ function createStyles(colors: any, isDark: boolean) {
       marginTop: 8,
     },
 
+    filterCard: {
+      backgroundColor: colors.card,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 16,
+      padding: 15,
+      marginTop: 22,
+    },
+
+    filterHeader: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center",
+      marginBottom: 15,
+    },
+
+    cardTitle: {
+      fontSize: 15,
+      fontWeight: "800",
+      color: colors.heading,
+    },
+
+    resetText: {
+      color: colors.primary,
+      fontWeight: "700",
+      fontSize: 12,
+    },
+
+    inputLabel: {
+      color: colors.heading,
+      fontWeight: "700",
+      fontSize: 12,
+      marginBottom: 8,
+      marginTop: 12,
+    },
+
+    searchContainer: {
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.input,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 10,
+      paddingHorizontal: 12,
+    },
+
+    searchIcon: {
+      fontSize: 15,
+      marginRight: 8,
+    },
+
+    searchInput: {
+      flex: 1,
+      color: colors.text,
+      paddingVertical: 12,
+      fontSize: 13,
+    },
+
+    departmentList: {
+      gap: 8,
+      paddingVertical: 3,
+    },
+
+    departmentChip: {
+      backgroundColor: colors.input,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 20,
+      paddingHorizontal: 13,
+      paddingVertical: 8,
+    },
+
+    activeDepartmentChip: {
+      backgroundColor: colors.primary,
+      borderColor: colors.primary,
+    },
+
+    departmentChipText: {
+      color: colors.text,
+      fontSize: 12,
+      fontWeight: "600",
+    },
+
+    activeDepartmentChipText: {
+      color: "#FFFFFF",
+    },
+
+    filterRow: {
+      flexDirection: "row",
+      gap: 8,
+    },
+
+    filterButton: {
+      flex: 1,
+      paddingVertical: 10,
+      alignItems: "center",
+      borderRadius: 10,
+      backgroundColor: colors.input,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+
+    activeFilter: {
+      backgroundColor: colors.primary,
+      borderColor: colors.primary,
+    },
+
+    filterText: {
+      color: colors.text,
+      fontSize: 12,
+      fontWeight: "600",
+    },
+
+    activeFilterText: {
+      color: "#FFFFFF",
+    },
+
+    dateFilterHeader: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      alignItems: "center",
+    },
+
+    toggleButton: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderRadius: 20,
+      backgroundColor: colors.input,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+
+    toggleButtonActive: {
+      backgroundColor: colors.primary,
+      borderColor: colors.primary,
+    },
+
+    toggleText: {
+      color: colors.text,
+      fontSize: 11,
+      fontWeight: "700",
+    },
+
+    toggleTextActive: {
+      color: "#FFFFFF",
+    },
+
+    dateInput: {
+      backgroundColor: colors.input,
+      color: colors.text,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 10,
+      padding: 12,
+      fontSize: 13,
+      marginTop: 9,
+    },
+
+    dateHint: {
+      color: colors.secondaryText,
+      fontSize: 11,
+      marginTop: 7,
+    },
+
+    validationText: {
+      color: "#DC2626",
+      fontSize: 11,
+      marginTop: 6,
+    },
+
+    resultCount: {
+      color: colors.primary,
+      fontWeight: "700",
+      fontSize: 12,
+      marginTop: 16,
+    },
+
     sectionTitle: {
       fontSize: 18,
       fontWeight: "800",
       color: colors.heading,
-      marginTop: 22,
+      marginTop: 24,
       marginBottom: 12,
     },
 
@@ -1112,12 +1640,6 @@ function createStyles(colors: any, isDark: boolean) {
       marginTop: 18,
       borderWidth: 1,
       borderColor: colors.border,
-    },
-
-    cardTitle: {
-      fontSize: 15,
-      fontWeight: "700",
-      color: colors.heading,
     },
 
     percentageText: {
@@ -1175,14 +1697,18 @@ function createStyles(colors: any, isDark: boolean) {
 
     department: {
       color: colors.secondaryText,
-      fontSize: 12,
+      fontSize: 11,
       marginTop: 4,
     },
 
     studentPercentage: {
-      color: colors.primary,
+      color: "#16A34A",
       fontSize: 20,
       fontWeight: "800",
+    },
+
+    lowPercentage: {
+      color: "#DC2626",
     },
 
     studentStats: {
@@ -1217,6 +1743,7 @@ function createStyles(colors: any, isDark: boolean) {
       flexDirection: "row",
       justifyContent: "space-between",
       alignItems: "center",
+      marginBottom: 12,
     },
 
     dailyDate: {
@@ -1236,37 +1763,6 @@ function createStyles(colors: any, isDark: boolean) {
       justifyContent: "space-between",
       marginTop: 12,
       flexWrap: "wrap",
-    },
-
-    filterRow: {
-      flexDirection: "row",
-      gap: 8,
-      marginBottom: 12,
-    },
-
-    filterButton: {
-      flex: 1,
-      paddingVertical: 10,
-      alignItems: "center",
-      borderRadius: 10,
-      backgroundColor: colors.card,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-
-    activeFilter: {
-      backgroundColor: colors.primary,
-      borderColor: colors.primary,
-    },
-
-    filterText: {
-      color: colors.text,
-      fontSize: 13,
-      fontWeight: "600",
-    },
-
-    activeFilterText: {
-      color: "#FFFFFF",
     },
 
     recordCard: {
@@ -1331,6 +1827,7 @@ function createStyles(colors: any, isDark: boolean) {
       color: colors.heading,
       fontSize: 16,
       fontWeight: "800",
+      marginBottom: 5,
     },
 
     primaryButton: {
@@ -1344,6 +1841,22 @@ function createStyles(colors: any, isDark: boolean) {
     primaryButtonText: {
       color: "#FFFFFF",
       fontSize: 14,
+      fontWeight: "800",
+    },
+
+    secondaryButton: {
+      backgroundColor: colors.card,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 15,
+      borderRadius: 12,
+      alignItems: "center",
+      marginTop: 10,
+    },
+
+    secondaryButtonText: {
+      color: colors.primary,
+      fontSize: 13,
       fontWeight: "800",
     },
 

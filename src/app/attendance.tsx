@@ -6,15 +6,16 @@ import React, {
 } from "react";
 
 import {
-  View,
-  Text,
-  ScrollView,
-  Pressable,
-  StyleSheet,
-  StatusBar,
   ActivityIndicator,
-  TextInput,
   Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
 } from "react-native";
 
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -27,6 +28,8 @@ import { useTheme } from "../context/ThemeContext";
 const STUDENTS_KEY = "@my_first_mobile_app_students";
 const ATTENDANCE_KEY = "@my_first_mobile_app_attendance";
 
+type AttendanceStatus = "Present" | "Absent";
+
 type Student = {
   id: string;
   name: string;
@@ -34,8 +37,6 @@ type Student = {
   email?: string;
   phone?: string;
 };
-
-type AttendanceStatus = "Present" | "Absent";
 
 type AttendanceRecord = {
   studentId: string;
@@ -45,9 +46,10 @@ type AttendanceRecord = {
   status: AttendanceStatus;
 };
 
-function getTodayDate() {
-  const today = new Date();
+type DraftAttendance = Record<string, AttendanceStatus>;
 
+function getTodayDate(): string {
+  const today = new Date();
   const year = today.getFullYear();
   const month = String(today.getMonth() + 1).padStart(2, "0");
   const day = String(today.getDate()).padStart(2, "0");
@@ -55,53 +57,50 @@ function getTodayDate() {
   return `${year}-${month}-${day}`;
 }
 
-// Timezone-safe date validation
-function isValidDate(value: string) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+function isValidDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return false;
   }
 
-  const [year, month, day] = value.split("-").map(Number);
-
-  const date = new Date(year, month - 1, day);
+  const parsed = new Date(`${date}T00:00:00`);
 
   return (
-    date.getFullYear() === year &&
-    date.getMonth() === month - 1 &&
-    date.getDate() === day
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === date
   );
+}
+
+function formatDate(date: string): string {
+  if (!isValidDate(date)) return date;
+
+  const [year, month, day] = date.split("-");
+  return `${day}/${month}/${year}`;
 }
 
 function isStudent(value: unknown): value is Student {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
+  if (!value || typeof value !== "object") return false;
 
-  const student = value as Record<string, unknown>;
+  const item = value as Record<string, unknown>;
 
   return (
-    typeof student.id === "string" &&
-    typeof student.name === "string" &&
-    typeof student.department === "string"
+    (typeof item.id === "string" || typeof item.id === "number") &&
+    typeof item.name === "string" &&
+    typeof item.department === "string"
   );
 }
 
-function isAttendanceRecord(
-  value: unknown
-): value is AttendanceRecord {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
+function isAttendanceRecord(value: unknown): value is AttendanceRecord {
+  if (!value || typeof value !== "object") return false;
 
-  const record = value as Record<string, unknown>;
+  const item = value as Record<string, unknown>;
 
   return (
-    typeof record.studentId === "string" &&
-    typeof record.studentName === "string" &&
-    typeof record.department === "string" &&
-    typeof record.date === "string" &&
-    (record.status === "Present" ||
-      record.status === "Absent")
+    typeof item.studentId === "string" &&
+    typeof item.studentName === "string" &&
+    typeof item.department === "string" &&
+    typeof item.date === "string" &&
+    isValidDate(item.date) &&
+    (item.status === "Present" || item.status === "Absent")
   );
 }
 
@@ -110,201 +109,247 @@ export default function AttendanceScreen() {
 
   const [students, setStudents] = useState<Student[]>([]);
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [draft, setDraft] = useState<DraftAttendance>({});
 
   const [selectedDate, setSelectedDate] = useState(getTodayDate());
+  const [dateInput, setDateInput] = useState(getTodayDate());
+  const [search, setSearch] = useState("");
+  const [selectedDepartment, setSelectedDepartment] = useState("All");
 
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [search, setSearch] = useState("");
 
-  // Load students and attendance records
-  const loadAttendance = useCallback(async () => {
+  const styles = useMemo(() => createStyles(colors), [colors]);
+
+  const loadAttendanceData = useCallback(async () => {
     try {
-      setLoading(true);
-
       const [studentsData, attendanceData] = await Promise.all([
         AsyncStorage.getItem(STUDENTS_KEY),
         AsyncStorage.getItem(ATTENDANCE_KEY),
       ]);
 
-      const parsedStudents: unknown = studentsData
-        ? JSON.parse(studentsData)
-        : [];
+      let loadedStudents: Student[] = [];
+      let loadedRecords: AttendanceRecord[] = [];
 
-      const parsedRecords: unknown = attendanceData
-        ? JSON.parse(attendanceData)
-        : [];
+      if (studentsData) {
+        const parsedStudents: unknown = JSON.parse(studentsData);
 
-      setStudents(
-        Array.isArray(parsedStudents)
-          ? parsedStudents.filter(isStudent)
-          : []
+        if (Array.isArray(parsedStudents)) {
+          loadedStudents = parsedStudents
+            .filter(isStudent)
+            .map((student) => ({
+              ...student,
+              id: String(student.id),
+            }));
+        }
+      }
+
+      if (attendanceData) {
+        const parsedRecords: unknown = JSON.parse(attendanceData);
+
+        if (Array.isArray(parsedRecords)) {
+          loadedRecords = parsedRecords.filter(isAttendanceRecord);
+        }
+      }
+
+      setStudents(loadedStudents);
+      setRecords(loadedRecords);
+
+      const todayRecords = loadedRecords.filter(
+        (record) => record.date === selectedDate
       );
 
-      setRecords(
-        Array.isArray(parsedRecords)
-          ? parsedRecords.filter(isAttendanceRecord)
-          : []
-      );
+      const initialDraft: DraftAttendance = {};
+
+      todayRecords.forEach((record) => {
+        initialDraft[record.studentId] = record.status;
+      });
+
+      setDraft(initialDraft);
     } catch (error) {
       console.error("Attendance loading error:", error);
-
       Alert.alert(
         "Loading Error",
-        "Unable to load attendance information."
+        "Unable to load students or attendance records."
       );
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
-  }, []);
+  }, [selectedDate]);
 
   useFocusEffect(
     useCallback(() => {
-      loadAttendance();
-    }, [loadAttendance])
+      setLoading(true);
+      loadAttendanceData();
+    }, [loadAttendanceData])
   );
 
-  // Search students
+  const departments = useMemo(() => {
+    const uniqueDepartments = Array.from(
+      new Set(students.map((student) => student.department.trim()))
+    ).filter(Boolean);
+
+    return ["All", ...uniqueDepartments.sort()];
+  }, [students]);
+
   const filteredStudents = useMemo(() => {
     const query = search.trim().toLowerCase();
 
-    if (!query) {
-      return students;
-    }
-
-    return students.filter(
-      (student) =>
+    return students.filter((student) => {
+      const matchesSearch =
+        !query ||
         student.name.toLowerCase().includes(query) ||
-        student.department.toLowerCase().includes(query)
-    );
-  }, [students, search]);
+        student.id.toLowerCase().includes(query) ||
+        student.department.toLowerCase().includes(query);
 
-  // Records for selected date
-  const dailyRecords = useMemo(() => {
-    return records.filter(
-      (record) => record.date === selectedDate
-    );
-  }, [records, selectedDate]);
+      const matchesDepartment =
+        selectedDepartment === "All" ||
+        student.department === selectedDepartment;
 
-  const getStudentStatus = (studentId: string) => {
-    return dailyRecords.find(
-      (record) => record.studentId === studentId
-    )?.status;
-  };
+      return matchesSearch && matchesDepartment;
+    });
+  }, [students, search, selectedDepartment]);
 
-  const presentCount = dailyRecords.filter(
-    (record) => record.status === "Present"
+  const presentCount = students.filter(
+    (student) => draft[student.id] === "Present"
   ).length;
 
-  const absentCount = dailyRecords.filter(
-    (record) => record.status === "Absent"
+  const absentCount = students.filter(
+    (student) => draft[student.id] === "Absent"
   ).length;
 
-  const attendancePercentage =
+  const notMarkedCount = Math.max(
+    0,
+    students.length - presentCount - absentCount
+  );
+
+  const attendanceRate =
     students.length > 0
       ? Math.round((presentCount / students.length) * 100)
       : 0;
 
-  // Mark individual student attendance
-  const markAttendance = (
-    student: Student,
+  const changeStatus = (
+    studentId: string,
     status: AttendanceStatus
   ) => {
-    setRecords((previousRecords) => {
-      const updatedRecord: AttendanceRecord = {
-        studentId: student.id,
-        studentName: student.name,
-        department: student.department,
-        date: selectedDate,
-        status,
-      };
-
-      const otherRecords = previousRecords.filter(
-        (record) =>
-          !(
-            record.studentId === student.id &&
-            record.date === selectedDate
-          )
-      );
-
-      return [...otherRecords, updatedRecord];
-    });
+    setDraft((previous) => ({
+      ...previous,
+      [studentId]: status,
+    }));
   };
 
-  // Mark all students as present
   const markAllPresent = () => {
     if (students.length === 0) {
+      Alert.alert("No Students", "Add students before taking attendance.");
+      return;
+    }
+
+    Alert.alert(
+      "Mark All Present",
+      `Mark all ${students.length} students as Present for ${formatDate(
+        selectedDate
+      )}?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Continue",
+          onPress: () => {
+            const updatedDraft: DraftAttendance = {};
+
+            students.forEach((student) => {
+              updatedDraft[student.id] = "Present";
+            });
+
+            setDraft(updatedDraft);
+          },
+        },
+      ]
+    );
+  };
+
+  const clearAttendance = () => {
+    Alert.alert(
+      "Clear Attendance",
+      "Clear all attendance selections for this date? This change will apply after you press Save Attendance.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Clear",
+          style: "destructive",
+          onPress: () => setDraft({}),
+        },
+      ]
+    );
+  };
+
+  const applySelectedDate = () => {
+    const trimmedDate = dateInput.trim();
+
+    if (!isValidDate(trimmedDate)) {
       Alert.alert(
-        "No Students",
-        "Please add students before recording attendance."
+        "Invalid Date",
+        "Enter a valid date using YYYY-MM-DD format."
       );
       return;
     }
 
-    setRecords((previousRecords) => {
-      const otherDates = previousRecords.filter(
+    if (trimmedDate > getTodayDate()) {
+      Alert.alert(
+        "Invalid Date",
+        "Attendance cannot be taken for a future date."
+      );
+      return;
+    }
+
+    setSelectedDate(trimmedDate);
+    setDateInput(trimmedDate);
+  };
+
+  const saveAttendance = async () => {
+    if (students.length === 0) {
+      Alert.alert("No Students", "There are no students to save attendance for.");
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const existingRecords = records.filter(
         (record) => record.date !== selectedDate
       );
 
-      const todayRecords: AttendanceRecord[] = students.map(
-        (student) => ({
+      const selectedDateRecords: AttendanceRecord[] = students
+        .filter((student) => draft[student.id] !== undefined)
+        .map((student) => ({
           studentId: student.id,
           studentName: student.name,
           department: student.department,
           date: selectedDate,
-          status: "Present",
-        })
-      );
+          status: draft[student.id],
+        }));
 
-      return [...otherDates, ...todayRecords];
-    });
-  };
-
-  // Save attendance
-  const saveAttendance = async () => {
-    if (!isValidDate(selectedDate)) {
-      Alert.alert(
-        "Invalid Date",
-        "Please enter a valid date in YYYY-MM-DD format."
-      );
-      return;
-    }
-
-    if (selectedDate > getTodayDate()) {
-      Alert.alert(
-        "Invalid Date",
-        "Attendance cannot be recorded for a future date."
-      );
-      return;
-    }
-
-    if (students.length === 0) {
-      Alert.alert(
-        "No Students",
-        "Please add students before recording attendance."
-      );
-      return;
-    }
-
-    if (saving) return;
-
-    try {
-      setSaving(true);
+      const updatedRecords = [
+        ...existingRecords,
+        ...selectedDateRecords,
+      ];
 
       await AsyncStorage.setItem(
         ATTENDANCE_KEY,
-        JSON.stringify(records)
+        JSON.stringify(updatedRecords)
       );
+
+      setRecords(updatedRecords);
 
       Alert.alert(
         "Success",
-        `Attendance saved for ${selectedDate}.`
+        `Attendance saved successfully for ${formatDate(selectedDate)}.`
       );
     } catch (error) {
       console.error("Attendance saving error:", error);
-
       Alert.alert(
-        "Saving Error",
+        "Save Failed",
         "Unable to save attendance. Please try again."
       );
     } finally {
@@ -312,327 +357,376 @@ export default function AttendanceScreen() {
     }
   };
 
-  // Open Attendance History
-  const openAttendanceHistory = () => {
-    router.push("/attendance-history");
+  const onRefresh = () => {
+    setRefreshing(true);
+    loadAttendanceData();
   };
 
-  const styles = createStyles(colors);
+  const getInitials = (name: string) => {
+    return name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part.charAt(0).toUpperCase())
+      .join("");
+  };
+
+  if (loading) {
+    return (
+      <SafeAreaView style={styles.loadingContainer}>
+        <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
+        <ActivityIndicator size="large" color={colors.primary} />
+        <Text style={styles.loadingText}>Loading attendance...</Text>
+      </SafeAreaView>
+    );
+  }
 
   return (
-    <SafeAreaView
-      style={styles.container}
-      edges={["top", "left", "right"]}
-    >
-      <StatusBar
-        barStyle={isDark ? "light-content" : "dark-content"}
-      />
+    <SafeAreaView style={styles.container}>
+      <StatusBar barStyle={isDark ? "light-content" : "dark-content"} />
 
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.primary}
+          />
+        }
       >
-        {/* HEADER */}
+        {/* Header */}
         <View style={styles.header}>
-          <View style={styles.headerText}>
-            <Text style={styles.eyebrow}>
-              STUDENT MANAGEMENT
-            </Text>
-
-            <Text style={styles.title}>
-              Attendance
-            </Text>
-
+          <View>
+            <Text style={styles.eyebrow}>STUDENT MANAGEMENT</Text>
+            <Text style={styles.title}>Attendance</Text>
             <Text style={styles.subtitle}>
-              Manage and track student attendance
+              Track and manage daily student attendance.
             </Text>
           </View>
 
           <View style={styles.headerIcon}>
-            <Text style={styles.headerEmoji}>📋</Text>
+            <Text style={styles.headerIconText}>✓</Text>
           </View>
         </View>
 
-        {/* ATTENDANCE HISTORY BUTTON */}
-        <Pressable
-          onPress={openAttendanceHistory}
-          style={({ pressed }) => [
-            styles.historyButton,
-            pressed && styles.pressed,
-          ]}
-          accessibilityRole="button"
-        >
-          <View style={styles.historyIcon}>
-            <Text style={styles.historyEmoji}>📊</Text>
-          </View>
+        {/* Date Selection */}
+        <View style={styles.sectionCard}>
+          <Text style={styles.sectionTitle}>Attendance Date</Text>
 
-          <View style={styles.historyInfo}>
-            <Text style={styles.historyTitle}>
-              Attendance History
-            </Text>
+          <View style={styles.dateRow}>
+            <View style={styles.dateInputWrapper}>
+              <TextInput
+                value={dateInput}
+                onChangeText={setDateInput}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={colors.secondaryText}
+                style={styles.dateInput}
+                keyboardType="numbers-and-punctuation"
+                autoCapitalize="none"
+              />
+            </View>
 
-            <Text style={styles.historySubtitle}>
-              View saved records and attendance reports
-            </Text>
-          </View>
-
-          <Text style={styles.historyArrow}>{"→"}</Text>
-        </Pressable>
-
-        {/* DATE */}
-        <View style={styles.dateCard}>
-          <Text style={styles.sectionTitle}>
-            Attendance Date
-          </Text>
-
-          <TextInput
-            style={styles.dateInput}
-            value={selectedDate}
-            onChangeText={setSelectedDate}
-            placeholder="YYYY-MM-DD"
-            placeholderTextColor={colors.secondaryText}
-            keyboardType="numbers-and-punctuation"
-            maxLength={10}
-          />
-
-          <Text style={styles.helperText}>
-            Enter date using YYYY-MM-DD format
-          </Text>
-        </View>
-
-        {/* STATISTICS */}
-        <View style={styles.statsContainer}>
-          <View style={styles.statCard}>
-            <Text style={styles.statEmoji}>👨‍🎓</Text>
-
-            <Text style={styles.statNumber}>
-              {students.length}
-            </Text>
-
-            <Text style={styles.statLabel}>
-              Total Students
-            </Text>
-          </View>
-
-          <View style={styles.statCard}>
-            <Text style={styles.statEmoji}>✅</Text>
-
-            <Text
-              style={[
-                styles.statNumber,
-                { color: "#16A34A" },
-              ]}
+            <Pressable
+              style={styles.dateButton}
+              onPress={applySelectedDate}
             >
+              <Text style={styles.dateButtonText}>Apply</Text>
+            </Pressable>
+
+            <Pressable
+              style={styles.todayButton}
+              onPress={() => {
+                const today = getTodayDate();
+                setDateInput(today);
+                setSelectedDate(today);
+              }}
+            >
+              <Text style={styles.todayButtonText}>Today</Text>
+            </Pressable>
+          </View>
+
+          <Text style={styles.dateHint}>
+            Selected: {formatDate(selectedDate)}
+          </Text>
+        </View>
+
+        {/* Statistics */}
+        <View style={styles.statsGrid}>
+          <View style={[styles.statCard, styles.presentCard]}>
+            <Text style={styles.statLabel}>Present</Text>
+            <Text style={[styles.statValue, styles.presentValue]}>
               {presentCount}
             </Text>
-
-            <Text style={styles.statLabel}>
-              Present
-            </Text>
+            <Text style={styles.statDescription}>Students present</Text>
           </View>
 
-          <View style={styles.statCard}>
-            <Text style={styles.statEmoji}>❌</Text>
-
-            <Text
-              style={[
-                styles.statNumber,
-                { color: "#DC2626" },
-              ]}
-            >
+          <View style={[styles.statCard, styles.absentCard]}>
+            <Text style={styles.statLabel}>Absent</Text>
+            <Text style={[styles.statValue, styles.absentValue]}>
               {absentCount}
             </Text>
+            <Text style={styles.statDescription}>Students absent</Text>
+          </View>
 
-            <Text style={styles.statLabel}>
-              Absent
+          <View style={[styles.statCard, styles.pendingCard]}>
+            <Text style={styles.statLabel}>Not Marked</Text>
+            <Text style={[styles.statValue, styles.pendingValue]}>
+              {notMarkedCount}
             </Text>
+            <Text style={styles.statDescription}>Pending records</Text>
+          </View>
+
+          <View style={[styles.statCard, styles.rateCard]}>
+            <Text style={styles.statLabel}>Attendance Rate</Text>
+            <Text style={[styles.statValue, styles.rateValue]}>
+              {attendanceRate}%
+            </Text>
+            <Text style={styles.statDescription}>Of all students</Text>
           </View>
         </View>
 
-        {/* ATTENDANCE PERCENTAGE */}
-        <View style={styles.progressCard}>
+        {/* Attendance Progress */}
+        <View style={styles.sectionCard}>
           <View style={styles.progressHeader}>
-            <Text style={styles.sectionTitle}>
-              Attendance Percentage
-            </Text>
-
-            <Text style={styles.percentage}>
-              {attendancePercentage}%
+            <Text style={styles.sectionTitle}>Attendance Overview</Text>
+            <Text style={styles.progressPercentage}>
+              {attendanceRate}%
             </Text>
           </View>
 
-          <View style={styles.progressBackground}>
+          <View style={styles.progressTrack}>
             <View
               style={[
                 styles.progressFill,
-                { width: `${attendancePercentage}%` },
+                { width: `${attendanceRate}%` },
               ]}
             />
           </View>
 
-          <Text style={styles.helperText}>
-            Based on {students.length} registered students
-          </Text>
-        </View>
-
-        {/* STUDENT LIST HEADER */}
-        <View style={styles.listHeader}>
-          <View style={styles.listTitleContainer}>
-            <Text style={styles.sectionTitle}>
-              Student List
+          <View style={styles.progressLegend}>
+            <Text style={styles.legendText}>
+              Present: {presentCount}
             </Text>
-
-            <Text style={styles.listSubtitle}>
-              Mark each student's attendance
+            <Text style={styles.legendText}>
+              Total: {students.length}
             </Text>
           </View>
-
-          <Pressable
-            onPress={markAllPresent}
-            style={styles.markAllButton}
-            disabled={loading || saving}
-          >
-            <Text style={styles.markAllText}>
-              Mark All Present
-            </Text>
-          </Pressable>
         </View>
 
-        {/* SEARCH */}
-        <TextInput
-          style={styles.searchInput}
-          placeholder="Search students..."
-          placeholderTextColor={colors.secondaryText}
-          value={search}
-          onChangeText={setSearch}
-          autoCapitalize="none"
-        />
+        {/* Quick Actions */}
+        <View style={styles.actionSection}>
+          <Text style={styles.sectionTitle}>Quick Actions</Text>
 
-        {/* STUDENT LIST */}
-        {loading ? (
-          <ActivityIndicator
-            size="large"
-            color={colors.primary}
-            style={styles.loader}
-          />
-        ) : students.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyEmoji}>🎓</Text>
-
-            <Text style={styles.emptyTitle}>
-              No Students Found
-            </Text>
-
-            <Text style={styles.emptyText}>
-              Add students first to manage their attendance.
-            </Text>
+          <View style={styles.actionRow}>
+            <Pressable
+              style={styles.primaryAction}
+              onPress={markAllPresent}
+            >
+              <Text style={styles.primaryActionText}>
+                ✓  Mark All Present
+              </Text>
+            </Pressable>
 
             <Pressable
-              style={styles.emptyButton}
-              onPress={() => router.push("/students")}
+              style={styles.secondaryAction}
+              onPress={clearAttendance}
             >
-              <Text style={styles.emptyButtonText}>
-                Open Students
+              <Text style={styles.secondaryActionText}>
+                Clear All
               </Text>
             </Pressable>
           </View>
-        ) : filteredStudents.length === 0 ? (
-          <View style={styles.emptyCard}>
-            <Text style={styles.emptyEmoji}>🔍</Text>
+        </View>
 
-            <Text style={styles.emptyTitle}>
-              No Matching Students
-            </Text>
+        {/* Student List */}
+        <View style={styles.studentSection}>
+          <View style={styles.studentHeader}>
+            <View>
+              <Text style={styles.sectionTitle}>Student Attendance</Text>
+              <Text style={styles.studentSubtitle}>
+                {filteredStudents.length} of {students.length} students
+              </Text>
+            </View>
 
-            <Text style={styles.emptyText}>
-              Try another student name or department.
-            </Text>
+            <View style={styles.totalBadge}>
+              <Text style={styles.totalBadgeText}>
+                {students.length} Total
+              </Text>
+            </View>
           </View>
-        ) : (
-          filteredStudents.map((student) => {
-            const status = getStudentStatus(student.id);
 
-            return (
-              <View
-                key={student.id}
-                style={styles.studentCard}
+          {/* Search */}
+          <View style={styles.searchContainer}>
+            <Text style={styles.searchIcon}>⌕</Text>
+            <TextInput
+              value={search}
+              onChangeText={setSearch}
+              placeholder="Search name, ID or department..."
+              placeholderTextColor={colors.secondaryText}
+              style={styles.searchInput}
+              autoCapitalize="none"
+            />
+
+            {search.length > 0 && (
+              <Pressable onPress={() => setSearch("")}>
+                <Text style={styles.clearSearch}>×</Text>
+              </Pressable>
+            )}
+          </View>
+
+          {/* Department Filters */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.filterContainer}
+          >
+            {departments.map((department) => {
+              const active = selectedDepartment === department;
+
+              return (
+                <Pressable
+                  key={department}
+                  onPress={() => setSelectedDepartment(department)}
+                  style={[
+                    styles.filterChip,
+                    active && styles.activeFilterChip,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.filterText,
+                      active && styles.activeFilterText,
+                    ]}
+                  >
+                    {department}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+
+          {students.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyIcon}>👥</Text>
+              <Text style={styles.emptyTitle}>No Students Found</Text>
+              <Text style={styles.emptyDescription}>
+                Add students first, then you can take attendance.
+              </Text>
+
+              <Pressable
+                style={styles.emptyButton}
+                onPress={() => router.push("/students")}
               >
-                <View style={styles.studentInfo}>
-                  <View style={styles.studentAvatar}>
-                    <Text style={styles.avatarText}>
-                      {student.name.charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
+                <Text style={styles.emptyButtonText}>Manage Students</Text>
+              </Pressable>
+            </View>
+          ) : filteredStudents.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyTitle}>No Matching Students</Text>
+              <Text style={styles.emptyDescription}>
+                Try another search or department filter.
+              </Text>
+              <Pressable
+                onPress={() => {
+                  setSearch("");
+                  setSelectedDepartment("All");
+                }}
+              >
+                <Text style={styles.resetText}>Clear Filters</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <View style={styles.studentList}>
+              {filteredStudents.map((student, index) => {
+                const status = draft[student.id];
 
-                  <View style={styles.studentDetails}>
-                    <Text style={styles.studentName}>
-                      {student.name}
-                    </Text>
-
-                    <Text style={styles.department}>
-                      {student.department}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.statusButtons}>
-                  <Pressable
-                    onPress={() =>
-                      markAttendance(student, "Present")
-                    }
+                return (
+                  <View
+                    key={student.id}
                     style={[
-                      styles.statusButton,
-                      styles.presentButton,
-                      status === "Present" &&
-                        styles.presentSelected,
+                      styles.studentCard,
+                      index === filteredStudents.length - 1 &&
+                        styles.lastStudentCard,
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.statusText,
-                        status === "Present" &&
-                          styles.selectedText,
-                      ]}
-                    >
-                      Present
-                    </Text>
-                  </Pressable>
+                    <View style={styles.studentInfo}>
+                      <View style={styles.avatar}>
+                        <Text style={styles.avatarText}>
+                          {getInitials(student.name)}
+                        </Text>
+                      </View>
 
-                  <Pressable
-                    onPress={() =>
-                      markAttendance(student, "Absent")
-                    }
-                    style={[
-                      styles.statusButton,
-                      styles.absentButton,
-                      status === "Absent" &&
-                        styles.absentSelected,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.statusText,
-                        status === "Absent" &&
-                          styles.selectedText,
-                      ]}
-                    >
-                      Absent
-                    </Text>
-                  </Pressable>
-                </View>
-              </View>
-            );
-          })
-        )}
+                      <View style={styles.studentDetails}>
+                        <Text style={styles.studentName} numberOfLines={1}>
+                          {student.name}
+                        </Text>
+                        <Text style={styles.studentMeta}>
+                          ID: {student.id}
+                        </Text>
+                        <Text style={styles.studentDepartment} numberOfLines={1}>
+                          {student.department}
+                        </Text>
+                      </View>
+                    </View>
 
-        {/* SAVE BUTTON */}
+                    <View style={styles.statusActions}>
+                      <Pressable
+                        onPress={() => changeStatus(student.id, "Present")}
+                        style={[
+                          styles.statusButton,
+                          styles.presentButton,
+                          status === "Present" &&
+                            styles.selectedPresentButton,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.statusButtonText,
+                            status === "Present" &&
+                              styles.selectedStatusText,
+                          ]}
+                        >
+                          P
+                        </Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={() => changeStatus(student.id, "Absent")}
+                        style={[
+                          styles.statusButton,
+                          styles.absentButton,
+                          status === "Absent" &&
+                            styles.selectedAbsentButton,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.statusButtonText,
+                            status === "Absent" &&
+                              styles.selectedStatusText,
+                          ]}
+                        >
+                          A
+                        </Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
+
+        {/* Save Attendance */}
         <Pressable
           onPress={saveAttendance}
-          disabled={saving || loading}
+          disabled={saving || students.length === 0}
           style={[
             styles.saveButton,
-            (saving || loading) && styles.disabledButton,
+            (saving || students.length === 0) &&
+              styles.disabledSaveButton,
           ]}
         >
           {saving ? (
@@ -644,17 +738,38 @@ export default function AttendanceScreen() {
           )}
         </Pressable>
 
-        {/* HISTORY BUTTON BOTTOM */}
-        <Pressable
-          onPress={openAttendanceHistory}
-          style={styles.bottomHistoryButton}
-        >
-          <Text style={styles.bottomHistoryText}>
-            View Attendance History {"→"}
-          </Text>
-        </Pressable>
+        <Text style={styles.saveHint}>
+          Changes are saved to your device when you press Save Attendance.
+        </Text>
 
-        <View style={styles.footerSpace} />
+        {/* Navigation Shortcuts */}
+        <View style={styles.navigationSection}>
+          <Pressable
+            style={styles.navigationCard}
+            onPress={() => router.push("/attendance-history")}
+          >
+            <View>
+              <Text style={styles.navigationTitle}>Attendance History</Text>
+              <Text style={styles.navigationSubtitle}>
+                View previous attendance records
+              </Text>
+            </View>
+            <Text style={styles.navigationArrow}>›</Text>
+          </Pressable>
+
+          <Pressable
+            style={styles.navigationCard}
+            onPress={() => router.push("/attendance-reports")}
+          >
+            <View>
+              <Text style={styles.navigationTitle}>Attendance Reports</Text>
+              <Text style={styles.navigationSubtitle}>
+                View statistics and performance
+              </Text>
+            </View>
+            <Text style={styles.navigationArrow}>›</Text>
+          </Pressable>
+        </View>
       </ScrollView>
 
       <AppBottomTabs />
@@ -668,365 +783,435 @@ function createStyles(colors: any) {
       flex: 1,
       backgroundColor: colors.background,
     },
-
-    scrollContent: {
-      padding: 18,
-      paddingBottom: 30,
+    loadingContainer: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.background,
     },
-
+    loadingText: {
+      marginTop: 12,
+      fontSize: 14,
+      color: colors.secondaryText,
+    },
+    scrollContent: {
+      paddingHorizontal: 18,
+      paddingTop: 16,
+      paddingBottom: 28,
+    },
     header: {
       flexDirection: "row",
+      alignItems: "center",
       justifyContent: "space-between",
-      alignItems: "center",
-      marginBottom: 20,
-    },
-
-    headerText: {
-      flex: 1,
-    },
-
-    eyebrow: {
-      color: "#2563EB",
-      fontSize: 10,
-      fontWeight: "900",
-      letterSpacing: 1,
-    },
-
-    title: {
-      fontSize: 28,
-      fontWeight: "900",
-      color: colors.heading,
-      marginTop: 5,
-    },
-
-    subtitle: {
-      fontSize: 12,
-      color: colors.secondaryText,
-      marginTop: 5,
-    },
-
-    headerIcon: {
-      width: 55,
-      height: 55,
-      borderRadius: 16,
-      backgroundColor: colors.card,
-      borderWidth: 1,
-      borderColor: colors.border,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-
-    headerEmoji: {
-      fontSize: 27,
-    },
-
-    historyButton: {
-      flexDirection: "row",
-      alignItems: "center",
-      backgroundColor: "#1D4ED8",
-      padding: 15,
-      borderRadius: 15,
-      marginBottom: 18,
-    },
-
-    historyIcon: {
-      width: 45,
-      height: 45,
-      borderRadius: 13,
-      backgroundColor: "#DBEAFE",
-      alignItems: "center",
-      justifyContent: "center",
-      marginRight: 12,
-    },
-
-    historyEmoji: {
-      fontSize: 23,
-    },
-
-    historyInfo: {
-      flex: 1,
-    },
-
-    historyTitle: {
-      color: "#FFFFFF",
-      fontSize: 14,
-      fontWeight: "900",
-    },
-
-    historySubtitle: {
-      color: "#DBEAFE",
-      fontSize: 10,
-      marginTop: 5,
-    },
-
-    historyArrow: {
-      color: "#FFFFFF",
-      fontSize: 23,
-      marginLeft: 8,
-    },
-
-    pressed: {
-      opacity: 0.75,
-    },
-
-    dateCard: {
-      backgroundColor: colors.card,
-      borderRadius: 16,
-      padding: 16,
-      marginBottom: 16,
-      borderWidth: 1,
-      borderColor: colors.border,
-    },
-
-    sectionTitle: {
-      fontSize: 15,
-      fontWeight: "800",
-      color: colors.heading,
-    },
-
-    dateInput: {
-      height: 48,
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.input,
-      borderRadius: 10,
-      paddingHorizontal: 12,
-      marginTop: 12,
-      color: colors.text,
-      fontSize: 16,
-    },
-
-    helperText: {
-      fontSize: 11,
-      color: colors.secondaryText,
-      marginTop: 7,
-    },
-
-    statsContainer: {
-      flexDirection: "row",
-      gap: 9,
-      marginBottom: 16,
-    },
-
-    statCard: {
-      flex: 1,
-      backgroundColor: colors.card,
-      borderRadius: 14,
-      borderWidth: 1,
-      borderColor: colors.border,
-      paddingVertical: 14,
-      alignItems: "center",
-    },
-
-    statEmoji: {
-      fontSize: 19,
-      marginBottom: 5,
-    },
-
-    statNumber: {
-      fontSize: 22,
-      fontWeight: "900",
-      color: colors.heading,
-    },
-
-    statLabel: {
-      fontSize: 10,
-      color: colors.secondaryText,
-      marginTop: 5,
-    },
-
-    progressCard: {
-      backgroundColor: colors.card,
-      borderRadius: 16,
-      borderWidth: 1,
-      borderColor: colors.border,
-      padding: 16,
       marginBottom: 22,
     },
-
-    progressHeader: {
-      flexDirection: "row",
-      justifyContent: "space-between",
-      alignItems: "center",
-    },
-
-    percentage: {
-      fontSize: 20,
-      fontWeight: "900",
+    eyebrow: {
       color: colors.primary,
-    },
-
-    progressBackground: {
-      height: 10,
-      borderRadius: 10,
-      backgroundColor: colors.border,
-      overflow: "hidden",
-      marginTop: 15,
-    },
-
-    progressFill: {
-      height: "100%",
-      backgroundColor: "#16A34A",
-      borderRadius: 10,
-    },
-
-    listHeader: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      marginBottom: 12,
-    },
-
-    listTitleContainer: {
-      flex: 1,
-    },
-
-    listSubtitle: {
-      fontSize: 10,
-      color: colors.secondaryText,
-      marginTop: 4,
-    },
-
-    markAllButton: {
-      backgroundColor: colors.primary,
-      paddingHorizontal: 11,
-      paddingVertical: 10,
-      borderRadius: 9,
-      marginLeft: 8,
-    },
-
-    markAllText: {
-      color: "#FFFFFF",
       fontSize: 10,
       fontWeight: "800",
+      letterSpacing: 1.4,
+      marginBottom: 6,
     },
-
-    searchInput: {
-      height: 46,
+    title: {
+      color: colors.heading,
+      fontSize: 28,
+      fontWeight: "800",
+    },
+    subtitle: {
+      color: colors.secondaryText,
+      fontSize: 13,
+      marginTop: 5,
+    },
+    headerIcon: {
+      width: 52,
+      height: 52,
+      borderRadius: 17,
+      backgroundColor: colors.primary,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    headerIconText: {
+      color: "#FFFFFF",
+      fontSize: 28,
+      fontWeight: "800",
+    },
+    sectionCard: {
+      backgroundColor: colors.card,
+      borderRadius: 18,
+      borderWidth: 1,
+      borderColor: colors.border,
+      padding: 16,
+      marginBottom: 16,
+    },
+    sectionTitle: {
+      color: colors.heading,
+      fontSize: 16,
+      fontWeight: "800",
+    },
+    dateRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      marginTop: 12,
+      gap: 8,
+    },
+    dateInputWrapper: {
+      flex: 1,
+      minWidth: 0,
       borderRadius: 11,
       borderWidth: 1,
       borderColor: colors.border,
       backgroundColor: colors.input,
-      paddingHorizontal: 13,
-      color: colors.text,
-      marginBottom: 14,
     },
-
-    studentCard: {
+    dateInput: {
+      color: colors.text,
+      paddingHorizontal: 12,
+      paddingVertical: 11,
+      fontSize: 13,
+    },
+    dateButton: {
+      paddingHorizontal: 14,
+      paddingVertical: 12,
+      borderRadius: 11,
+      backgroundColor: colors.primary,
+    },
+    dateButtonText: {
+      color: "#FFFFFF",
+      fontWeight: "800",
+      fontSize: 12,
+    },
+    todayButton: {
+      paddingHorizontal: 12,
+      paddingVertical: 12,
+      borderRadius: 11,
+      backgroundColor: colors.input,
+      borderWidth: 1,
+      borderColor: colors.border,
+    },
+    todayButtonText: {
+      color: colors.text,
+      fontWeight: "700",
+      fontSize: 12,
+    },
+    dateHint: {
+      color: colors.secondaryText,
+      fontSize: 11,
+      marginTop: 9,
+    },
+    statsGrid: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      gap: 10,
+      marginBottom: 16,
+    },
+    statCard: {
+      width: "48%",
+      flexGrow: 1,
+      minHeight: 112,
+      borderRadius: 17,
+      padding: 14,
+      borderWidth: 1,
+      borderColor: colors.border,
       backgroundColor: colors.card,
+    },
+    presentCard: {
+      backgroundColor: colors.card,
+    },
+    absentCard: {
+      backgroundColor: colors.card,
+    },
+    pendingCard: {
+      backgroundColor: colors.card,
+    },
+    rateCard: {
+      backgroundColor: colors.card,
+    },
+    statLabel: {
+      color: colors.secondaryText,
+      fontSize: 12,
+      fontWeight: "700",
+    },
+    statValue: {
+      fontSize: 27,
+      fontWeight: "900",
+      marginTop: 8,
+    },
+    presentValue: {
+      color: "#16A36A",
+    },
+    absentValue: {
+      color: "#E05252",
+    },
+    pendingValue: {
+      color: "#D99A24",
+    },
+    rateValue: {
+      color: colors.primary,
+    },
+    statDescription: {
+      color: colors.secondaryText,
+      fontSize: 10,
+      marginTop: 3,
+    },
+    progressHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    progressPercentage: {
+      color: colors.primary,
+      fontSize: 18,
+      fontWeight: "900",
+    },
+    progressTrack: {
+      height: 10,
+      borderRadius: 20,
+      backgroundColor: colors.input,
+      overflow: "hidden",
+      marginTop: 15,
+    },
+    progressFill: {
+      height: "100%",
+      borderRadius: 20,
+      backgroundColor: colors.primary,
+    },
+    progressLegend: {
+      flexDirection: "row",
+      justifyContent: "space-between",
+      marginTop: 9,
+    },
+    legendText: {
+      color: colors.secondaryText,
+      fontSize: 11,
+      fontWeight: "600",
+    },
+    actionSection: {
+      marginBottom: 22,
+    },
+    actionRow: {
+      flexDirection: "row",
+      gap: 10,
+      marginTop: 12,
+    },
+    primaryAction: {
+      flex: 1,
+      backgroundColor: colors.primary,
+      borderRadius: 12,
+      paddingVertical: 14,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    primaryActionText: {
+      color: "#FFFFFF",
+      fontWeight: "800",
+      fontSize: 12,
+    },
+    secondaryAction: {
+      paddingHorizontal: 18,
+      backgroundColor: colors.card,
+      borderWidth: 1,
+      borderColor: colors.border,
+      borderRadius: 12,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    secondaryActionText: {
+      color: colors.text,
+      fontWeight: "700",
+      fontSize: 12,
+    },
+    studentSection: {
+      marginBottom: 20,
+    },
+    studentHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      marginBottom: 13,
+    },
+    studentSubtitle: {
+      color: colors.secondaryText,
+      fontSize: 11,
+      marginTop: 4,
+    },
+    totalBadge: {
+      backgroundColor: colors.input,
+      borderRadius: 20,
+      paddingHorizontal: 11,
+      paddingVertical: 7,
+    },
+    totalBadgeText: {
+      color: colors.primary,
+      fontWeight: "800",
+      fontSize: 11,
+    },
+    searchContainer: {
+      flexDirection: "row",
+      alignItems: "center",
       borderRadius: 13,
       borderWidth: 1,
       borderColor: colors.border,
-      padding: 14,
-      marginBottom: 10,
+      backgroundColor: colors.input,
+      paddingHorizontal: 12,
+      marginBottom: 13,
     },
-
-    studentInfo: {
+    searchIcon: {
+      color: colors.secondaryText,
+      fontSize: 23,
+      marginRight: 8,
+    },
+    searchInput: {
+      flex: 1,
+      color: colors.text,
+      fontSize: 13,
+      paddingVertical: 13,
+    },
+    clearSearch: {
+      color: colors.secondaryText,
+      fontSize: 23,
+      paddingHorizontal: 5,
+    },
+    filterContainer: {
+      gap: 8,
+      paddingBottom: 13,
+    },
+    filterChip: {
+      borderRadius: 20,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.card,
+    },
+    activeFilterChip: {
+      backgroundColor: colors.primary,
+      borderColor: colors.primary,
+    },
+    filterText: {
+      color: colors.secondaryText,
+      fontSize: 11,
+      fontWeight: "700",
+    },
+    activeFilterText: {
+      color: "#FFFFFF",
+    },
+    studentList: {
+      backgroundColor: colors.card,
+      borderRadius: 16,
+      borderWidth: 1,
+      borderColor: colors.border,
+      paddingHorizontal: 13,
+    },
+    studentCard: {
       flexDirection: "row",
       alignItems: "center",
-      marginBottom: 12,
+      justifyContent: "space-between",
+      paddingVertical: 14,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.border,
+      gap: 8,
     },
-
-    studentAvatar: {
-      width: 40,
-      height: 40,
-      borderRadius: 12,
+    lastStudentCard: {
+      borderBottomWidth: 0,
+    },
+    studentInfo: {
+      flex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      minWidth: 0,
+    },
+    avatar: {
+      width: 42,
+      height: 42,
+      borderRadius: 14,
       backgroundColor: colors.input,
       alignItems: "center",
       justifyContent: "center",
-      marginRight: 11,
+      marginRight: 10,
     },
-
     avatarText: {
-      fontSize: 16,
-      fontWeight: "900",
       color: colors.primary,
+      fontWeight: "900",
+      fontSize: 13,
     },
-
     studentDetails: {
       flex: 1,
+      minWidth: 0,
     },
-
     studentName: {
-      fontSize: 14,
-      fontWeight: "800",
       color: colors.heading,
-    },
-
-    department: {
-      fontSize: 11,
-      color: colors.secondaryText,
-      marginTop: 4,
-    },
-
-    statusButtons: {
-      flexDirection: "row",
-      gap: 9,
-    },
-
-    statusButton: {
-      flex: 1,
-      paddingVertical: 10,
-      borderRadius: 9,
-      alignItems: "center",
-      borderWidth: 1,
-    },
-
-    presentButton: {
-      backgroundColor: "#16A34A15",
-      borderColor: "#16A34A",
-    },
-
-    absentButton: {
-      backgroundColor: "#DC262615",
-      borderColor: "#DC2626",
-    },
-
-    presentSelected: {
-      backgroundColor: "#16A34A",
-    },
-
-    absentSelected: {
-      backgroundColor: "#DC2626",
-    },
-
-    statusText: {
-      fontSize: 12,
+      fontSize: 13,
       fontWeight: "800",
-      color: colors.text,
     },
-
-    selectedText: {
+    studentMeta: {
+      color: colors.secondaryText,
+      fontSize: 10,
+      marginTop: 3,
+    },
+    studentDepartment: {
+      color: colors.secondaryText,
+      fontSize: 10,
+      marginTop: 2,
+    },
+    statusActions: {
+      flexDirection: "row",
+      gap: 7,
+    },
+    statusButton: {
+      width: 34,
+      height: 34,
+      borderRadius: 11,
+      borderWidth: 1,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    presentButton: {
+      borderColor: "#16A36A",
+      backgroundColor: "transparent",
+    },
+    absentButton: {
+      borderColor: "#E05252",
+      backgroundColor: "transparent",
+    },
+    selectedPresentButton: {
+      backgroundColor: "#16A36A",
+    },
+    selectedAbsentButton: {
+      backgroundColor: "#E05252",
+    },
+    statusButtonText: {
+      color: colors.text,
+      fontWeight: "900",
+      fontSize: 12,
+    },
+    selectedStatusText: {
       color: "#FFFFFF",
     },
-
-    emptyCard: {
-      backgroundColor: colors.card,
-      padding: 25,
-      borderRadius: 14,
+    emptyState: {
       alignItems: "center",
+      justifyContent: "center",
+      padding: 28,
+      borderRadius: 16,
       borderWidth: 1,
       borderColor: colors.border,
+      backgroundColor: colors.card,
     },
-
-    emptyEmoji: {
-      fontSize: 30,
+    emptyIcon: {
+      fontSize: 35,
       marginBottom: 10,
     },
-
     emptyTitle: {
+      color: colors.heading,
       fontSize: 16,
       fontWeight: "800",
-      color: colors.heading,
-    },
-
-    emptyText: {
-      fontSize: 12,
-      color: colors.secondaryText,
       textAlign: "center",
-      marginTop: 8,
     },
-
+    emptyDescription: {
+      color: colors.secondaryText,
+      fontSize: 12,
+      lineHeight: 19,
+      textAlign: "center",
+      marginTop: 7,
+    },
     emptyButton: {
       backgroundColor: colors.primary,
       paddingHorizontal: 18,
@@ -1034,54 +1219,68 @@ function createStyles(colors: any) {
       borderRadius: 10,
       marginTop: 15,
     },
-
     emptyButtonText: {
       color: "#FFFFFF",
-      fontSize: 12,
       fontWeight: "800",
+      fontSize: 12,
     },
-
-    loader: {
-      marginVertical: 30,
+    resetText: {
+      color: colors.primary,
+      fontWeight: "800",
+      marginTop: 14,
+      fontSize: 12,
     },
-
     saveButton: {
       backgroundColor: colors.primary,
-      minHeight: 52,
-      borderRadius: 12,
-      justifyContent: "center",
+      borderRadius: 14,
+      paddingVertical: 16,
       alignItems: "center",
-      marginTop: 18,
+      justifyContent: "center",
+      marginTop: 2,
     },
-
-    disabledButton: {
-      opacity: 0.6,
+    disabledSaveButton: {
+      opacity: 0.55,
     },
-
     saveButtonText: {
       color: "#FFFFFF",
-      fontSize: 15,
       fontWeight: "900",
+      fontSize: 14,
     },
-
-    bottomHistoryButton: {
-      borderWidth: 1,
-      borderColor: colors.primary,
-      borderRadius: 12,
-      minHeight: 48,
-      justifyContent: "center",
+    saveHint: {
+      color: colors.secondaryText,
+      fontSize: 10,
+      textAlign: "center",
+      marginTop: 9,
+      marginBottom: 22,
+    },
+    navigationSection: {
+      gap: 10,
+      marginBottom: 20,
+    },
+    navigationCard: {
+      flexDirection: "row",
       alignItems: "center",
-      marginTop: 12,
+      justifyContent: "space-between",
+      padding: 16,
+      borderRadius: 15,
+      borderWidth: 1,
+      borderColor: colors.border,
+      backgroundColor: colors.card,
     },
-
-    bottomHistoryText: {
-      color: colors.primary,
-      fontSize: 13,
+    navigationTitle: {
+      color: colors.heading,
       fontWeight: "800",
+      fontSize: 13,
     },
-
-    footerSpace: {
-      height: 20,
+    navigationSubtitle: {
+      color: colors.secondaryText,
+      fontSize: 11,
+      marginTop: 5,
+    },
+    navigationArrow: {
+      color: colors.primary,
+      fontSize: 28,
+      fontWeight: "500",
     },
   });
 }
